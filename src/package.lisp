@@ -1,0 +1,56 @@
+(defpackage #:template-protocol
+  (:use #:cl)
+  (:nicknames #:stack-template)
+  (:export
+   ;; conditions (conditions.lisp); restarts are CL's USE-VALUE and CONTINUE
+   #:template-error #:template-error-name #:template-error-line
+   #:template-error-column
+   #:template-syntax-error #:template-error-message
+   #:template-forbidden-error #:template-error-kind #:template-error-form
+   #:template-error-profile
+   #:template-unsupported-emitter #:template-error-emitter #:template-error-reason
+   #:template-backend-missing #:template-error-role #:template-error-key
+   #:template-undefined-error #:template-error-variable
+   #:template-render-error #:template-error-cause
+   #:template-limit-exceeded #:template-error-limit #:template-error-limit-value
+   #:template-not-found
+   ;; IR (ir.lisp)
+   #:validate-ir #:validate-template #:template-text-only-p
+   ;; registries (registries.lisp)
+   #:register-template-filter #:find-template-filter #:define-template-filter
+   #:register-template-test #:find-template-test #:define-template-test
+   #:register-template-global #:find-template-global #:define-template-global
+   #:register-template-method #:find-template-method #:define-template-method
+   ;; trust profiles (profiles.lisp)
+   #:template-profile-permits-p #:find-template-profile
+   #:register-template-profile
+   ;; context data model and runtime (data.lisp)
+   #:template-dict #:template-dict-p #:template-dict-entries
+   #:template-undefined #:template-undefined-p #:template-undefined-name
+   #:template-get #:template-lookup #:template-method #:template-iterate
+   #:template-truthy-p #:template-string #:template-write-string
+   ;; emitters (emitter.lisp)
+   #:emitter #:text-emitter #:text-emitter-stream
+   #:builder-emitter #:builder-emitter-stack
+   #:begin-element #:end-element #:emit-text #:emit-value #:emitter-result
+   #:emitter-events #:emitter-requires-elements-p #:emitter-inline-code
+   #:register-emitter #:find-emitter
+   ;; environment (environment.lisp)
+   #:template-environment #:make-template-environment #:*template-environment*
+   #:environment-profile #:environment-undefined #:environment-emitter
+   #:environment-limits
+   ;; expressions (expression.lisp)
+   #:evaluate-expression
+   ;; code generator (codegen.lisp)
+   #:generate-code #:*template-compile-mode*
+   ;; compile and render (render.lisp)
+   #:template #:template-name #:template-ir #:template-emitter-class
+   #:render-context #:make-render-context
+   #:compile-template #:render-template #:render-string #:find-template
+   ;; front ends (lisp-syntax.lisp)
+   #:template-syntax #:lisp-syntax #:register-syntax #:find-syntax
+   #:parse-template
+   ;; deftemplate (deftemplate.lisp)
+   #:deftemplate))
+
+(in-package #:template-protocol)

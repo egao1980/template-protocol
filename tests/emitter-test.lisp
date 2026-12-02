@@ -1,0 +1,165 @@
+(in-package #:template-protocol/tests)
+
+;;; Brief: "The emitter protocol" (text emitter: every position the same),
+;;; "The IR" (control ops), "Example: one template, two emitters".
+;;; Every case runs compiled and interpreted.
+
+(defun render-data ()
+  (ctx "x" "<a&b>" "n" 3 "xs" (vector 1 2 3) "empty" (vector)
+       "pairs" (vector (vector "a" 1) (vector "b" 2))
+       "user" (ctx "name" "Ann") "c" "b"))
+
+(defparameter +text-cases+
+  '((((:text "hi")) "hi")
+    (((:text "a") (:text "b")) "ab")
+    ;; escaping positions: the text emitter ignores them
+    (((:value (:var "x"))) "<a&b>")
+    (((:value (:var "x") :as :text)) "<a&b>")
+    (((:value (:var "x") :as :attr)) "<a&b>")
+    (((:value (:var "x") :as :raw)) "<a&b>")
+    (((:text "<p title=\"") (:value "\"q\"" :as :attr) (:text "\">")) "<p title=\"\"q\"\">")
+    (((:value (:var "n"))) "3")
+    (((:value (:var "missing"))) "")
+    (((:value (:get (:var "user") "name"))) "Ann")
+    (((:value (:filter "t-upper" (:var "c")))) "B")
+    ;; if / elif / else
+    (((:if (:var "n") ((:text "y")) ((:text "n")))) "y")
+    (((:if (:var "missing") ((:text "y")) ((:text "n")))) "n")
+    (((:if :false ((:text "a")) ((:if :true ((:text "elif")))))) "elif")
+    (((:if :false ((:text "a")))) "")
+    ;; for
+    (((:for ("x" (:var "xs")) ((:value (:var "x")) (:text ",")))) "1,2,3,")
+    (((:for ("x" (:var "xs")) ((:value (:get (:var "loop") "index"))))) "123")
+    (((:for ("x" (:var "xs")) ((:value (:get (:var "loop") "length"))))) "333")
+    (((:for ("x" (:var "xs"))
+       ((:if (:get (:var "loop") "first") ((:text "[")))
+        (:value (:var "x"))
+        (:if (:get (:var "loop") "last") ((:text "]")) ((:text " "))))))
+     "[1 2 3]")
+    (((:for ("x" (:var "empty")) ((:text "a")) :else ((:text "none")))) "none")
+    (((:for ("x" (:var "missing")) ((:text "a")) :else ((:text "none")))) "none")
+    (((:for (("k" "v") (:var "pairs"))
+       ((:value (:var "k")) (:text "=") (:value (:var "v")) (:text ";"))))
+     "a=1;b=2;")
+    (((:for ("x" (:var "xs") :filter (:op ">" (:var "x") 1))
+       ((:value (:var "x")) (:value (:get (:var "loop") "index")))))
+     "2132")
+    (((:for ("x" (:var "xs"))
+       ((:if (:op "==" (:var "x") 2) ((:break))) (:value (:var "x")))))
+     "1")
+    (((:for ("x" (:var "xs"))
+       ((:if (:op "==" (:var "x") 2) ((:continue))) (:value (:var "x")))))
+     "13")
+    (((:for ("x" (:var "xs")) ()) (:value (:var "x"))) "<a&b>")   ; no leak
+    ;; let
+    (((:let (("a" "A") ("b" 2)) (:value (:var "a")) (:value (:var "b")))) "A2")
+    (((:let (("x" "inner")) (:value (:var "x"))) (:value (:var "x"))) "inner<a&b>")
+    (((:let (("a" 1)) (:let (("a" (:op "+" (:var "a") 1))) (:value (:var "a"))))) "2")
+    ;; block without inheritance renders in place
+    (((:block "b" (:text "in block"))) "in block")
+    ;; macros
+    ((:template (:macros (("greet" ("who" ("punct" "!"))
+                           (:text "Hi ") (:value (:var "who")) (:value (:var "punct")))))
+      (:call "greet" ("Ann")) (:call "greet" ("Bo" "?"))
+      (:call "greet" ("Cy" (:kw "punct" "."))))
+     "Hi Ann!Hi Bo?Hi Cy.")
+    ((:template (:macros (("wrap" () (:text "[") (:call "caller" ()) (:text "]"))))
+      (:call "wrap" () :caller ((:text "body"))))
+     "[body]"))
+  "(IR EXPECTED): text emitter output over RENDER-DATA.")
+
+(deftest text-emitter-table
+  (dolist (mode +modes+)
+    (dolist (row +text-cases+)
+      (destructuring-bind (ir expected) row
+        (ok (equal (render ir :data (render-data) :mode mode) expected)
+            (format nil "~(~A~): ~S → ~S" mode ir expected))))))
+
+(deftest brief-ul-example-text-emitter
+  (dolist (mode +modes+)
+    (ok (equal (render +ul-text-ir+ :data (ctx "xs" (vector 1 2 3)) :mode mode)
+               "<ul><li>1</li><li>2</li><li>3</li></ul>")
+        (format nil "~(~A~): vector" mode))
+    (ok (equal (render +ul-text-ir+ :data (ctx "xs" (list "a" "b")) :mode mode)
+               "<ul><li>a</li><li>b</li></ul>")
+        (format nil "~(~A~): list" mode))
+    (ok (equal (render +ul-text-ir+ :data (ctx "xs" (vector)) :mode mode) "<ul></ul>")
+        (format nil "~(~A~): empty" mode))
+    (ok (equal (let ((*template-compile-mode* mode))
+                 (render-string :lisp +ul-text-ir+ (ctx "xs" (vector "<b>"))))
+               "<ul><li><b></li></ul>")
+        (format nil "~(~A~): render-string, no escaping" mode))))
+
+(deftest text-emitter-direct
+  (ok (equal (let ((e (make-instance 'text-emitter)))
+               (emit-text e "a")
+               (emit-value e "<b>" :attr)
+               (emit-value e 3 :raw)
+               (emitter-result e))
+             "a<b>3"))
+  (ok (equal (with-output-to-string (s)
+               (let ((e (make-instance 'text-emitter :stream s)))
+                 (emit-text e "x")
+                 (emit-value e "y" :text)
+                 (assert (null (emitter-result e)))))
+             "xy")
+      "with :stream it writes there and the result is NIL"))
+
+(deftest render-template-stream-and-instance
+  (ok (equal (with-output-to-string (s)
+               (assert (null (render-template (compile-template '((:text "abc"))) nil
+                                              :stream s))))
+             "abc")
+      ":stream writes to the stream and returns NIL")
+  (ok (equal (render-template (compile-template '((:text "abc"))) nil
+                              :emitter (make-instance 'text-emitter))
+             "abc")
+      "an emitter instance: its EMITTER-RESULT")
+  (ok (equal (render-template (compile-template '((:text "abc"))) nil :emitter :text) "abc")
+      "a registered keyword"))
+
+(deftest text-emitter-refuses-elements
+  (let ((c (condition-of (lambda () (compile-template +ul-structural-ir+ :emitter :text))
+                         'template-unsupported-emitter)))
+    (ok c "element IR to the text emitter is refused before compiling")
+    (ok (and c (eq (template-error-reason c) :elements)))))
+
+(deftest builder-emitter-builds-elements
+  (dolist (mode +modes+)
+    (ok (equal (render '((:element :ul ((:attr :id "list") (:attr "data-n" (:var "n")))
+                          (:for ("x" (:var "xs"))
+                           ((:element :li () (:value (:var "x")))))))
+                       :data (ctx "n" 3 "xs" (vector 1 2)) :emitter 'list-builder :mode mode)
+               '((:ul ((:id . "list") ("data-n" . "3"))
+                  (:li () (:value 1 :text))
+                  (:li () (:value 2 :text)))))
+        (format nil "~(~A~): elements, computed attributes, values with positions" mode))
+    (ok (equal (render '((:element :input ((:attr :type "checkbox")
+                                           (:if (:var "on") ((:attr :checked "checked"))))))
+                       :data (ctx "on" nil) :emitter 'list-builder :mode mode)
+               '((:input ((:type . "checkbox")))))
+        (format nil "~(~A~): a conditional attribute that is off" mode))
+    (ok (equal (render '((:element "p" ((:attr :class ((:text "a ") (:value (:var "c")))))
+                          (:text "t")))
+                       :data (ctx "c" "b") :emitter 'list-builder :mode mode)
+               '(("p" ((:class . "a b")) (:text "t"))))
+        (format nil "~(~A~): an attribute made of parts" mode))
+    (ok (equal (render +ul-structural-ir+ :data (ctx "xs" (vector "a"))
+                                          :emitter 'list-builder :mode mode)
+               '((:ul () (:li () (:value "a" :text)))))
+        (format nil "~(~A~): the brief's structural IR" mode))))
+
+(deftest builder-refuses-text-only-ir
+  (let ((c (condition-of (lambda () (compile-template +ul-text-ir+ :emitter 'list-builder))
+                         'template-unsupported-emitter)))
+    (ok c "text-only IR to a builder is refused before compiling")
+    (ok (and c (eq (template-error-reason c) :text-only)))
+    (ok (and c (search ":jinja-html" (princ-to-string c)))))
+  (ok (signals (generate-code +ul-text-ir+ 'list-builder) 'template-unsupported-emitter)
+      "GENERATE-CODE refuses too")
+  (ok (equal (handler-bind ((template-unsupported-emitter
+                              (lambda (c) (declare (ignore c)) (use-value 'text-emitter))))
+               (render-template (compile-template +ul-text-ir+ :emitter 'list-builder)
+                                (ctx "xs" (vector 1))))
+             "<ul><li>1</li></ul>")
+      "USE-VALUE: another emitter"))
