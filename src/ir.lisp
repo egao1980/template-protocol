@@ -256,15 +256,18 @@
 
 (defstruct (vcx (:copier %copy-vcx))
   (in-for nil) (in-block nil)
+  (recursive nil)      ; the innermost :for is :recursive (no macro between)
   (check nil)          ; ask the profile?
   (profile nil)        ; the resolved profile (NIL: unknown designator, refuse)
   (designator nil))    ; the designator as given, for conditions
 
-(defun %vcx-with (cx &rest changes &key (in-for nil in-for-p) (in-block nil in-block-p))
+(defun %vcx-with (cx &rest changes &key (in-for nil in-for-p) (in-block nil in-block-p)
+                                        (recursive nil recursive-p))
   (declare (ignore changes))
   (let ((new (%copy-vcx cx)))
     (when in-for-p (setf (vcx-in-for new) in-for))
     (when in-block-p (setf (vcx-in-block new) in-block))
+    (when recursive-p (setf (vcx-recursive new) recursive))
     new))
 
 (defun %refuse (type &rest initargs)
@@ -378,8 +381,8 @@ VAR bound to the replacement."
          (%syntax ":for needs (TARGETS ITER &key filter recursive), got ~S" spec))
        (destructuring-bind (targets iter &rest spec-options) spec
          (%plist-check spec-options '(:filter :recursive) ":for")
-         (when (getf spec-options :recursive)
-           (%not-implemented '(validate-ir :for :recursive)))
+         (unless (member (getf spec-options :recursive) '(t nil))
+           (%syntax ":for :recursive must be T or NIL, got ~S" (getf spec-options :recursive)))
          (unless (or (stringp targets)
                      (and (consp targets) (%proper-list-p targets)
                           (every #'stringp targets)))
@@ -388,10 +391,12 @@ VAR bound to the replacement."
                                 (loop for (k v) on spec-options by #'cddr
                                       collect k
                                       collect (if (eq k :filter) (%v-expr v cx) v))))
-               (new-body (%v-ops body (%vcx-with cx :in-for t))))
-           (list* new-spec new-body
+               (recursive (getf spec-options :recursive)))
+           (list* new-spec
+                  (%v-ops body (%vcx-with cx :in-for t :recursive recursive))
                   (loop for (k v) on options by #'cddr
-                        collect k collect (%v-ops v cx)))))))
+                        collect k
+                        collect (%v-ops v (%vcx-with cx :recursive recursive))))))))
     ((:break :continue) (%arity args 0 0 (%head-name head))
      (unless (vcx-in-for cx)
        (%syntax "(~S) is allowed only inside a :for body" head))
@@ -407,18 +412,7 @@ VAR bound to the replacement."
                        (list (first b) (%v-expr (second b) cx)))
                      bindings)
              (%v-ops body cx))))
-    (:call (%arity args 2 nil ":call")
-     (destructuring-bind (name call-args &rest options) args
-       (%need-string name "a :call name")
-       (when (and (%proper-list-p options) (evenp (length options))
-                  (getf options :caller-params))
-         (%not-implemented '(validate-ir :call :caller-params)))
-       (%plist-check options '(:caller) ":call")
-       (unless (%proper-list-p call-args)
-         (%syntax ":call arguments must be a list, got ~S" call-args))
-       (list* name (%v-call-args call-args cx)
-              (loop for (k v) on options by #'cddr
-                    collect k collect (%v-ops v cx)))))
+    (:call (%v-call ":call" args cx))
     (:block (%arity args 1 nil ":block")
      (%need-string (first args) "a :block name")
      (cons (first args) (%v-ops (rest args) (%vcx-with cx :in-block t))))
@@ -429,8 +423,32 @@ VAR bound to the replacement."
     (:raise (%arity args 1 1 ":raise")
      (list (%v-expr (first args) cx)))
     ;; 0.2.0 (file header, NEW OPS)
-    (:set (%not-implemented '(validate-ir :set)))
-    (:set-attr (%not-implemented '(validate-ir :set-attr)))))
+    (:set (%arity args 2 2 ":set")
+     (list (%need-string (first args) "a :set name")
+           (%v-expr (second args) cx)))
+    (:set-attr (%arity args 3 3 ":set-attr")
+     (list (%v-expr (first args) cx)
+           (%need-string (second args) "a :set-attr attribute name")
+           (%v-expr (third args) cx)))))
+
+(defun %v-call (what args cx)
+  "The arguments of :call and :call-expr: NAME (ARG...) &key caller
+caller-params. :caller-params only together with :caller."
+  (%arity args 2 nil what)
+  (destructuring-bind (name call-args &rest options) args
+    (%need-string name (format nil "a ~A name" what))
+    (%plist-check options '(:caller :caller-params) what)
+    (when (and (loop for (k nil) on options by #'cddr thereis (eq k :caller-params))
+               (not (loop for (k nil) on options by #'cddr thereis (eq k :caller))))
+      (%syntax "~A: :caller-params needs a :caller" what))
+    (unless (%proper-list-p call-args)
+      (%syntax "~A arguments must be a list, got ~S" what call-args))
+    (list* name (%v-call-args call-args cx)
+           (loop for (k v) on options by #'cddr
+                 collect k
+                 collect (ecase k
+                           (:caller (%v-ops v cx))
+                           (:caller-params (%v-params v ":caller-params" cx)))))))
 
 (defun %v-attrs (attrs cx)
   (%validating (attrs attrs)
@@ -558,9 +576,12 @@ VAR bound to the replacement."
        (list* (%v-expr (first args) cx) (second args) (%v-call-args (cddr args) cx)))
       (:lisp (%arity args 1 1 ":lisp") args)
       ;; 0.2.0 (file header, NEW EXPRESSION FORMS)
-      (:capture (%not-implemented '(validate-ir :capture)))
-      (:call-expr (%not-implemented '(validate-ir :call-expr)))
-      (:recurse (%not-implemented '(validate-ir :recurse))))))
+      (:capture (%v-ops args (%vcx-with cx :in-for nil)))
+      (:call-expr (%v-call ":call-expr" args cx))
+      (:recurse (%arity args 1 1 ":recurse")
+       (unless (vcx-recursive cx)
+         (%syntax "(:recurse …) is allowed only inside a :recursive :for (no macro between)"))
+       (exprs args)))))
 
 (defun %v-params (params what cx)
   (unless (%proper-list-p params)
@@ -578,7 +599,7 @@ VAR bound to the replacement."
       (%syntax "a macro is (NAME (PARAM...) . BODY), got ~S" m))
     (destructuring-bind (name params &rest body) m
       (%need-string name "a macro name")
-      (let ((mcx (%vcx-with cx :in-for nil :in-block nil)))
+      (let ((mcx (%vcx-with cx :in-for nil :in-block nil :recursive nil)))
         (list* name (%v-params params "macro parameters" mcx) (%v-ops body mcx))))))
 
 (defun %v-template (ir cx)
@@ -637,14 +658,36 @@ Return the IR. Signals TEMPLATE-FORBIDDEN-ERROR with the source position."
 
 (defun %map-ops (fn ir)
   "Call FN on every op of IR (a :template form or a list of ops): body,
-macros, :if / :for branches, :let / :block / :element bodies, :caller."
+macros, :if / :for branches, :let / :block / :element bodies, :caller, and
+0.2.0 the bodies of :capture forms and the :caller of :call-expr forms
+inside expressions."
   (labels ((ops (list)
              (when (%proper-list-p list)
                (dolist (op list) (one op))))
+           (expr (x)
+             ;; Ops nested in expressions; (:lisp …) holds Lisp, not IR.
+             (when (and (consp x) (%proper-list-p x))
+               (case (car x)
+                 (:lisp nil)
+                 (:capture (ops (rest (%strip-at x))))
+                 (:call-expr
+                  (let ((core (%strip-at x)))
+                    (mapc #'expr (third core))
+                    (when (and (%proper-list-p (cdddr core)) (evenp (length (cdddr core))))
+                      (ops (getf (cdddr core) :caller)))))
+                 (t (mapc #'expr x)))))
            (one (op)
              (when (and (consp op) (keywordp (car op)) (%proper-list-p op))
                (let ((core (%strip-at op)))
                  (funcall fn core)
+                 ;; The expression parts (bodies are walked below).
+                 (case (car core)
+                   (:element (expr (third core)))
+                   ((:for :let) (expr (second core)))
+                   (:if (expr (second core)))
+                   (:call (expr (third core)))
+                   (:block nil)
+                   (t (expr (rest core))))
                  (case (car core)
                    (:element (ops (cdddr core)))
                    (:if (ops (third core)) (ops (fourth core)))

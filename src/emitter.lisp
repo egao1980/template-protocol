@@ -121,9 +121,9 @@ own string. TEXT-EMITTER and its subclasses: a fresh instance of the same
 class (MAKE-INSTANCE with no initargs), writing to its own string, so the
 captured text follows the active emitter's rules (escaping, for example).")
   (:method ((e emitter))
-    (%not-implemented '(emitter-capture-emitter emitter)))
+    (make-instance 'text-emitter))
   (:method ((e text-emitter))
-    (%not-implemented '(emitter-capture-emitter text-emitter))))
+    (make-instance (class-of e))))
 
 (defgeneric emitter-capture-result (capture-emitter)
   (:documentation "The value of a capture whose output went to CAPTURE-EMITTER
@@ -131,7 +131,7 @@ captured text follows the active emitter's rules (escaping, for example).")
 a string for a text emitter. An escaping emitter returns a value it will
 not escape again (T2: html-protocol's safe-html).")
   (:method ((e emitter))
-    (%not-implemented '(emitter-capture-result emitter))))
+    (emitter-result e)))
 
 ;;; Emitter registry (given).
 

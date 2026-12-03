@@ -239,27 +239,34 @@ list of name strings and values). Errors: TEMPLATE-RENDER-ERROR."
 
 ;;; ---- The interpreter's expression evaluator ----
 
-(defun %eval-expr (x ctx)
+(defun %eval-expr (x ctx &optional emitter)
   "The value of the validated expression X in the RENDER-CONTEXT CTX. Same
-runtime functions as the generated code (codegen.lisp: %GEN-EXPR)."
+runtime functions as the generated code (codegen.lisp: %GEN-EXPR). EMITTER
+is the active emitter (captures write to its capture emitter), or NIL."
   (cond ((or (stringp x) (realp x)) x)
         ((eq x :true) t)
         ((eq x :false) nil)
         ((eq x :none) :null)
         (t (multiple-value-bind (core pos) (%strip-at x)
              (if pos
-                 (let ((*template-position* pos)) (%eval-form core ctx))
-                 (%eval-form core ctx))))))
+                 (let ((*template-position* pos)) (%eval-form core ctx emitter))
+                 (%eval-form core ctx emitter))))))
 
-(defun %eval-call-args (args ctx)
+(defun %eval-call-args (args ctx &optional emitter)
   "(values POSITIONAL-VALUES KEYWORD-ARGS)."
   (multiple-value-bind (positional keywords) (%split-call-args args)
-    (values (mapcar (lambda (e) (%eval-expr e ctx)) positional)
+    (values (mapcar (lambda (e) (%eval-expr e ctx emitter)) positional)
             (loop for (name e) in keywords
-                  collect name collect (%eval-expr e ctx)))))
+                  collect name collect (%eval-expr e ctx emitter)))))
 
-(defun %eval-form (core ctx)
-  (flet ((ev (e) (%eval-expr e ctx)))
+(defun %eval-lisp (form ctx)
+  "(:lisp FORM) in the interpreter: EVAL in the null lexical environment;
+TEMPLATE-VARIABLE reads CTX's frames and data."
+  (let ((*template-variable-reader* (lambda (name) (template-lookup ctx name))))
+    (eval form)))
+
+(defun %eval-form (core ctx &optional emitter)
+  (flet ((ev (e) (%eval-expr e ctx emitter)))
     (destructuring-bind (head &rest a) core
       (ecase head
         (:var (template-lookup ctx (first a)))
@@ -280,29 +287,36 @@ runtime functions as the generated code (codegen.lisp: %GEN-EXPR)."
         (:cond (if (template-truthy-p (ev (first a))) (ev (second a)) (ev (third a))))
         ((:filter :test)
          (let ((x (ev (second a))))
-           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx)
+           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx emitter)
              (%call-entry head (first a) (cons x positional) keywords))))
         (:global
-         (multiple-value-bind (positional keywords) (%eval-call-args (rest a) ctx)
+         (multiple-value-bind (positional keywords) (%eval-call-args (rest a) ctx emitter)
            (%call-entry :global (first a) positional keywords)))
         (:method
          (let ((object (ev (first a))))
-           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx)
+           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx emitter)
              (%call-entry :method (second a) (cons object positional) keywords))))
         (:list (coerce (mapcar #'ev a) 'simple-vector))
         (:dict (%make-dict (loop for (k v) in a collect (ev k) collect (ev v))))
-        (:lisp (eval (first a)))
-        ;; 0.2.0 (ir.lisp header)
-        (:capture (%not-implemented '(interpret :capture)))
-        (:call-expr (%not-implemented '(interpret :call-expr)))
-        (:recurse (%not-implemented '(interpret :recurse)))))))
+        (:lisp (%eval-lisp (first a) ctx))
+        ;; 0.2.0 (ir.lisp header); the runtime is in codegen.lisp
+        (:capture (%capture emitter
+                            (lambda (ce)
+                              (%in-frame (ctx (%make-frame (render-context-frame ctx)))
+                                (%run-ops a ctx ce nil)))))
+        (:call-expr (%interpret-call-expr a ctx emitter))
+        (:recurse (let ((iterable (ev (first a)))
+                        (recurse (render-context-recurse ctx)))
+                    (%recurse ctx emitter
+                              (lambda (ce) (funcall recurse iterable ce)))))))))
 
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a
 mapping, NIL, or a RENDER-CONTEXT), in ENV's undefined mode. This is the
-interpreter's expression evaluator; generated code computes the same values."
+interpreter's expression evaluator; generated code computes the same values.
+Captures write to the capture emitter of a fresh TEXT-EMITTER."
   (let ((x (%expression-validate expression (environment-profile env)))
         (ctx (if (typep context 'render-context)
                  context
                  (make-render-context context :env env))))
-    (%eval-expr x ctx)))
+    (%eval-expr x ctx nil)))

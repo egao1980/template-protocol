@@ -147,9 +147,10 @@ their own methods on this GF; there is no slot or Lisp-level access, so
 
 ;;; The loop object of a :for.
 
-(defstruct (template-loop (:constructor %make-loop (items index)))
+(defstruct (template-loop (:constructor %make-loop (items index &optional (depth 1))))
   (items #() :type simple-vector :read-only t)
-  (index 0 :type fixnum :read-only t))
+  (index 0 :type fixnum :read-only t)
+  (depth 1 :type fixnum :read-only t))
 
 (defmethod template-get ((object template-loop) key)
   (let* ((items (template-loop-items object))
@@ -166,6 +167,8 @@ their own methods on this GF; there is no slot or Lisp-level access, so
             ((string= key "length") (values n t))
             ((string= key "previtem") (values (item (1- i)) t))
             ((string= key "nextitem") (values (item (1+ i)) t))
+            ((string= key "depth") (values (template-loop-depth object) t))
+            ((string= key "depth0") (values (1- (template-loop-depth object)) t))
             (t (%missing key))))))
 
 (defun %iteration-vector (iterable)
@@ -190,20 +193,75 @@ nothing)."
             (%render-error (make-condition 'type-error :datum iterable
                                                        :expected-type 'sequence)))))))
 
+;;; Frames of the interpreter (ir.lisp header, SCOPES). Generated code keeps
+;;; its scopes in Lisp lexical variables, so its RENDER-CONTEXT has no frame
+;;; and TEMPLATE-LOOKUP there is a pure render-data lookup.
+
+(defstruct (%frame (:constructor %make-frame (parent &optional vars)))
+  (parent nil)
+  (vars '()))                           ; alist name → value
+
+(defun %frame-set (frame name value)
+  "Bind NAME to VALUE in FRAME itself (replacing an earlier binding there)."
+  (let ((cell (assoc name (%frame-vars frame) :test #'string=)))
+    (if cell
+        (setf (cdr cell) value)
+        (push (cons name value) (%frame-vars frame)))
+    value))
+
+(defun %frame-find (frame name)
+  "(values value found-p) of NAME in FRAME's chain, innermost first."
+  (loop for f = frame then (%frame-parent f)
+        while f
+        do (let ((cell (assoc name (%frame-vars f) :test #'string=)))
+             (when cell (return (values (cdr cell) t))))
+        finally (return (values nil nil))))
+
+(defmacro %with-context-slots ((ctx &rest accessor-values) &body body)
+  "Run BODY with each (ACCESSOR VALUE) slot of the RENDER-CONTEXT CTX set to
+VALUE; afterwards (also on a non-local exit) the slots are what they were."
+  (let* ((c (gensym "CTX"))
+         (olds (mapcar (lambda (av) (declare (ignore av)) (gensym "OLD")) accessor-values))
+         (news (mapcar (lambda (av) (declare (ignore av)) (gensym "NEW")) accessor-values)))
+    `(let* ((,c ,ctx)
+            ,@(loop for (nil value) in accessor-values
+                    for new in news
+                    collect `(,new ,value))
+            ,@(loop for (accessor) in accessor-values
+                    for old in olds
+                    collect `(,old (,accessor ,c))))
+       (unwind-protect
+            (progn ,@(loop for (accessor) in accessor-values
+                           for new in news
+                           collect `(setf (,accessor ,c) ,new))
+                   ,@body)
+         ,@(loop for (accessor) in accessor-values
+                 for old in olds
+                 collect `(setf (,accessor ,c) ,old))))))
+
+(defmacro %in-frame ((ctx frame) &body body)
+  "Run BODY with FRAME as CTX's innermost frame (interpreter)."
+  `(%with-context-slots (,ctx (render-context-frame ,frame)) ,@body))
+
 (defun template-lookup (ctx name)
-  "Look NAME (a string) up: loop, :let and macro-parameter bindings first,
-then the context data (TEMPLATE-GET on it). CTX is a RENDER-CONTEXT (or a
-mapping, read in :lenient mode). Missing: undefined, or in :strict mode
+  "Look NAME (a string) up: the frames (interpreted IR) first, then the
+context data (TEMPLATE-GET on it). CTX is a RENDER-CONTEXT (or a mapping,
+read in :lenient mode). Missing: undefined, or in :strict mode
 TEMPLATE-UNDEFINED-ERROR with USE-VALUE and CONTINUE. Globals are not
 variables: they are reached only through (:global …)."
   (let ((ctx (if (typep ctx 'render-context)
                  ctx
                  (make-render-context ctx :env (make-template-environment)))))
-    (let ((cell (assoc name (render-context-bindings ctx) :test #'equal)))
-      (if cell
-          (cdr cell)
+    (multiple-value-bind (value found) (%frame-find (render-context-frame ctx) name)
+      (if found
+          value
           (multiple-value-bind (value found) (template-get (render-context-data ctx) name)
             (if found value (%undefined ctx name)))))))
+
+(defun %resolve (ctx value name)
+  "VALUE of a generated variable; the unset marker %UNSET (a :set name not
+set yet in its frame) reads NAME from the render data."
+  (if (eq value '%unset) (template-lookup ctx name) value))
 
 (defun %undefined (ctx name)
   "The value of the missing NAME (or key) in CTX's undefined mode."
@@ -226,7 +284,19 @@ variables: they are reached only through (:global …)."
 0.2.0: an undefined OBJECT in :shallow or :strict mode signals (file header)."
   (when (and (template-undefined-p object)
              (member (render-context-undefined ctx) '(:shallow :strict)))
-    (%not-implemented '(:get undefined-access)))
+    (return-from %get
+      (restart-case (%signal 'template-undefined-error
+                             :variable (template-undefined-name object) :key key)
+        (use-value (value)
+          :report "Use a value for this access."
+          :interactive (lambda ()
+                         (format *query-io* "Value: ")
+                         (force-output *query-io*)
+                         (list (read *query-io*)))
+          value)
+        (continue ()
+          :report "Treat the access as undefined."
+          (%undefined-value key)))))
   (multiple-value-bind (value found) (template-get object key)
     (if found value (%undefined ctx key))))
 
@@ -291,12 +361,25 @@ of the global \"namespace\" (file header, NAMESPACES)."))
   "A fresh TEMPLATE-NAMESPACE holding the entries of MAPPINGS (hash tables,
 TEMPLATE-DICTs or namespaces), later ones winning; keyword keys become their
 downcased names. The namespace does not share structure with MAPPINGS."
-  (declare (ignore mappings))
-  (%not-implemented 'make-template-namespace))
+  (let* ((ns (make-instance 'template-namespace))
+         (attributes (%namespace-attributes ns)))
+    (flet ((put (key value)
+             (setf (gethash (if (keywordp key) (string-downcase (symbol-name key)) key)
+                            attributes)
+                   value)))
+      (dolist (m mappings ns)
+        (etypecase m
+          (hash-table (maphash #'put m))
+          (template-namespace (maphash #'put (%namespace-attributes m)))
+          (template-dict
+           (let ((entries (template-dict-entries m)))
+             (if (%dict-alist-p entries)
+                 (loop for (k . v) in entries do (put k v))
+                 (loop for (k v) on entries by #'cddr do (put k v))))))))))
 
 (defmethod template-get ((object template-namespace) key)
-  (declare (ignore key))
-  (%not-implemented '(template-get template-namespace)))
+  (multiple-value-bind (value found) (gethash key (%namespace-attributes object))
+    (if found (values value t) (%missing key))))
 
 (defgeneric template-set-attribute (object name value)
   (:documentation "(:set-attr TARGET NAME EXPR): store VALUE as the attribute
@@ -305,14 +388,26 @@ method; for any other object (context data included: templates never mutate
 it) the default method signals TEMPLATE-RENDER-ERROR, whose CONTINUE restart
 skips the assignment.")
   (:method (object name value)
-    (declare (ignore object name value))
-    (%not-implemented '(template-set-attribute t)))
+    (declare (ignore value))
+    (restart-case
+        (%signal 'template-render-error
+                 :message (format nil "cannot set the attribute ~S of ~S: only a namespace ~
+                                       takes attributes"
+                                  name (type-of object)))
+      (continue ()
+        :report "Skip this assignment."
+        nil)))
   (:method ((object template-namespace) name value)
-    (declare (ignore name value))
-    (%not-implemented '(template-set-attribute template-namespace))))
+    (setf (gethash name (%namespace-attributes object)) value)))
 
 (define-template-global ("namespace" :safe t) (&rest mappings)
+  (when (some #'keywordp mappings)
+    (error "namespace takes mappings, not keyword arguments: ~S" mappings))
   (apply #'make-template-namespace mappings))
+
+(defvar *template-variable-reader* nil
+  "While a (:lisp …) form runs: a function of a name that returns what
+(:var name) has at that point. NIL outside.")
 
 (defun template-variable (name)
   "The value (:var NAME) has at this point of the render: the frames, then
@@ -320,5 +415,7 @@ the render data, in the render's undefined mode (ir.lisp header, SCOPES).
 Meant for trusted (:lisp …) forms, the only way they see template
 variables, in both compile modes. Outside a render (or EVALUATE-EXPRESSION):
 TEMPLATE-RENDER-ERROR."
-  (declare (ignore name))
-  (%not-implemented 'template-variable))
+  (check-type name string)
+  (if *template-variable-reader*
+      (funcall *template-variable-reader* name)
+      (%render-error nil (format nil "TEMPLATE-VARIABLE ~S outside a render" name))))

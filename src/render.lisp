@@ -40,16 +40,23 @@
 (defclass render-context ()
   ((data :initarg :data :initform nil :reader render-context-data)
    (environment :initarg :environment :reader render-context-environment)
-   (bindings :initform '() :accessor render-context-bindings
-             :documentation "Loop, :let and macro-parameter bindings, an alist
-(name . value), innermost first.")
+   (frame :initform nil :accessor render-context-frame
+          :documentation "Interpreter: the innermost %FRAME (ir.lisp header,
+SCOPES). Generated code keeps its scopes lexically and leaves it NIL.")
+   (top-frame :initform nil :accessor render-context-top-frame
+              :documentation "Interpreter: the template body's frame, the
+parent of every macro frame.")
+   (recurse :initform nil :accessor render-context-recurse
+            :documentation "Interpreter: inside a :recursive :for, a function
+(iterable emitter) that runs it one level deeper.")
    (counters :initform (make-hash-table :test 'eq) :reader render-context-counters)
    (undefined :initarg :undefined :initform :lenient :reader render-context-undefined)
    (limits :initarg :limits :initform nil :reader render-context-limits)
    (lifted :initform '() :accessor render-context-lifted
            :documentation "Limits lifted by CONTINUE for the rest of this render.")
    (caller :initform nil :accessor render-context-caller
-           :documentation "Inside a macro: (caller-thunk site-bindings outer-caller)."))
+           :documentation "Interpreter, inside a macro: NIL or the caller, a
+function (emitter positional keywords)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
 undefined mode, limit counters. One per render."))
 
