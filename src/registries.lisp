@@ -16,6 +16,27 @@
 ;;;
 ;;; SAFE marks an entry the :untrusted profile allows (profiles.lisp).
 
+;;;
+;;; 0.2.1: PER-ENVIRONMENT REGISTRIES. Each TEMPLATE-ENVIRONMENT has its own
+;;; filter, test, global and method registry (environment.lisp). The
+;;; REGISTER-* functions take :ENVIRONMENT (NIL, the default: the global
+;;; registry); the FIND-* functions take an optional ENVIRONMENT (default
+;;; *TEMPLATE-ENVIRONMENT*) and look there first, then in the global
+;;; registry. An environment entry shadows a global one of the same name,
+;;; with its own :safe flag. For methods the environment's entries are tried
+;;; first (most recent first), then the global ones, by OBJECT's type.
+;;; Everything that resolves a name uses this order: the validator's name
+;;; check and the profile's :safe question (with the environment given to
+;;; VALIDATE-IR / VALIDATE-TEMPLATE, which COMPILE-TEMPLATE passes), and at
+;;; render time generated code and the interpreter, against the
+;;; environment of the RENDER-CONTEXT (the one the template was compiled
+;;; in). Generated code names no function object: it looks the entry up
+;;; when it runs.
+
+(defvar *render-environment* nil
+  "The environment of the render (or EVALUATE-EXPRESSION) in progress, for
+TEMPLATE-METHOD (data.lisp), which gets no RENDER-CONTEXT.")
+
 (defvar *filters* (make-hash-table :test 'equal))
 (defvar *tests* (make-hash-table :test 'equal))
 (defvar *globals* (make-hash-table :test 'equal))
@@ -26,52 +47,89 @@
   (check-type name string)
   name)
 
-(defun register-template-filter (name function &key safe)
-  "Register FUNCTION as the filter NAME. Returns NAME."
-  (setf (gethash (%check-name name) *filters*) (cons function (and safe t)))
+(defun %global-table (kind)
+  (ecase kind
+    (:filter *filters*) (:test *tests*) (:global *globals*) (:method *methods*)))
+
+(defun %slot-of (kind)
+  (ecase kind (:filter 'filters) (:test 'tests) (:global 'globals) (:method 'methods)))
+
+(defun %environment-table (environment kind &optional create)
+  "ENVIRONMENT's table for KIND (NIL: none yet; CREATE makes it)."
+  (when environment
+    (let ((slot (%slot-of kind)))
+      (or (slot-value environment slot)
+          (and create
+               (setf (slot-value environment slot) (make-hash-table :test 'equal)))))))
+
+(defun %registry-table (kind environment)
+  "The table REGISTER-* writes: ENVIRONMENT's, or the global one when NIL."
+  (if environment
+      (%environment-table environment kind t)
+      (%global-table kind)))
+
+(defun %register (kind name function safe environment)
+  (setf (gethash (%check-name name) (%registry-table kind environment))
+        (cons function (and safe t)))
   name)
 
-(defun find-template-filter (name)
-  "(values function safe-p) of the filter NAME, or NIL."
-  (let ((e (gethash name *filters*)))
+(defun %find (kind name environment)
+  "(values function safe-p): ENVIRONMENT's entry, else the global one."
+  (let ((e (or (let ((table (%environment-table environment kind)))
+                 (and table (gethash name table)))
+               (gethash name (%global-table kind)))))
     (if e (values (car e) (cdr e)) nil)))
 
-(defun register-template-test (name function &key safe)
-  "Register FUNCTION as the test NAME. Returns NAME."
-  (setf (gethash (%check-name name) *tests*) (cons function (and safe t)))
-  name)
+(defun register-template-filter (name function &key safe environment)
+  "Register FUNCTION as the filter NAME, in ENVIRONMENT's registry or (NIL)
+the global one. Returns NAME."
+  (%register :filter name function safe environment))
 
-(defun find-template-test (name)
-  "(values function safe-p) of the test NAME, or NIL."
-  (let ((e (gethash name *tests*)))
-    (if e (values (car e) (cdr e)) nil)))
+(defun find-template-filter (name &optional (environment *template-environment*))
+  "(values function safe-p) of the filter NAME (ENVIRONMENT's, else the
+global one), or NIL."
+  (%find :filter name environment))
 
-(defun register-template-global (name function &key safe)
-  "Register FUNCTION as the global NAME. Returns NAME."
-  (setf (gethash (%check-name name) *globals*) (cons function (and safe t)))
-  name)
+(defun register-template-test (name function &key safe environment)
+  "Register FUNCTION as the test NAME, in ENVIRONMENT's registry or (NIL)
+the global one. Returns NAME."
+  (%register :test name function safe environment))
 
-(defun find-template-global (name)
-  "(values function safe-p) of the global NAME, or NIL."
-  (let ((e (gethash name *globals*)))
-    (if e (values (car e) (cdr e)) nil)))
+(defun find-template-test (name &optional (environment *template-environment*))
+  "(values function safe-p) of the test NAME (ENVIRONMENT's, else the
+global one), or NIL."
+  (%find :test name environment))
 
-(defun register-template-method (type name function &key safe)
-  "Register FUNCTION as the method NAME on objects of the Lisp TYPE.
-Returns NAME."
+(defun register-template-global (name function &key safe environment)
+  "Register FUNCTION as the global NAME, in ENVIRONMENT's registry or (NIL)
+the global one. Returns NAME."
+  (%register :global name function safe environment))
+
+(defun find-template-global (name &optional (environment *template-environment*))
+  "(values function safe-p) of the global NAME (ENVIRONMENT's, else the
+global one), or NIL."
+  (%find :global name environment))
+
+(defun register-template-method (type name function &key safe environment)
+  "Register FUNCTION as the method NAME on objects of the Lisp TYPE, in
+ENVIRONMENT's registry or (NIL) the global one. Returns NAME."
   (%check-name name)
-  (let ((entries (remove type (gethash name *methods*) :key #'first :test #'equal)))
-    (setf (gethash name *methods*) (cons (list type function (and safe t)) entries)))
+  (let* ((table (%registry-table :method environment))
+         (entries (remove type (gethash name table) :key #'first :test #'equal)))
+    (setf (gethash name table) (cons (list type function (and safe t)) entries)))
   name)
 
-(defun find-template-method (object name)
+(defun find-template-method (object name &optional (environment *template-environment*))
   "(values function safe-p) of the method NAME for OBJECT (the most recently
-registered entry whose type OBJECT is of), or NIL. With OBJECT :ANY, the first
-entry of NAME whatever its type (the validator's question: is NAME known?)."
-  (let ((entry (if (eq object :any)
-                   (first (gethash name *methods*))
-                   (find-if (lambda (e) (typep object (first e)))
-                            (gethash name *methods*)))))
+registered entry whose type OBJECT is of, ENVIRONMENT's entries before the
+global ones), or NIL. With OBJECT :ANY, the first entry of NAME whatever its
+type (the validator's question: is NAME known?)."
+  (let* ((table (%environment-table environment :method))
+         (entries (append (and table (gethash name table))
+                          (gethash name *methods*)))
+         (entry (if (eq object :any)
+                    (first entries)
+                    (find-if (lambda (e) (typep object (first e))) entries))))
     (if entry (values (second entry) (third entry)) nil)))
 
 (defun %name-and-options (spec)

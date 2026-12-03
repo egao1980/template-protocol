@@ -23,7 +23,9 @@ Brief: cl-stack [`docs/capabilities/template.md`](https://github.com/egao1980/cl
 | `template-protocol` | package `template-protocol` (`stack-template`) |
 | `template-protocol/tests` | the sealed Rove contract (T0, and the 0.2.0 IR) |
 
-Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set …)` with lexical scopes, namespaces and `(:set-attr …)`, `(:capture …)`, macro calls as expressions (`(:call-expr …)`), caller parameters, recursive loops (`(:recurse …)`), the `:shallow` undefined mode, and `(:lisp …)` reading template variables through `template-variable`. The rules are in the "0.2.0 ADDITIONS" section of `src/ir.lisp`; the new behaviour is stubbed and its tests fail until it is implemented.
+Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set …)` with lexical scopes, namespaces and `(:set-attr …)`, `(:capture …)`, macro calls as expressions (`(:call-expr …)`), caller parameters, recursive loops (`(:recurse …)`), the `:shallow` undefined mode, and `(:lisp …)` reading template variables through `template-variable`. The rules are in the "0.2.0 ADDITIONS" section of `src/ir.lisp`; implemented and published as 0.2.0.
+
+**0.2.1**: per-environment registries. `make-template-environment` takes `:filters`, `:tests`, `:globals` and `:methods` entry lists, and `register-template-*` takes `:environment`. Names resolve in the environment's registry first, then the global one: in validation, in the profile's `:safe` check, in generated code and in the interpreter. A template resolves names in the environment it was compiled in (`src/registries.lisp` header).
 
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 

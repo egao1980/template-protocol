@@ -96,7 +96,8 @@ as is for a :template form, the :lisp front end for a list of ops."
                     requested mode source)))
     (or (and cache (gethash key cache))
         (let* ((ir (validate-template (%source-ir source syntax env name)
-                                      :profile (environment-profile env)))
+                                      :profile (environment-profile env)
+                                      :environment env))
                (class (%check-emitter ir requested))
                (template (make-instance 'template
                                         :name name :ir ir :emitter-class class
@@ -146,7 +147,8 @@ STREAM."
                        ;; check this emitter, then interpret (GF calls).
                        (progn (%check-emitter (template-ir template) (class-of e))
                               (%interpreter (template-ir template))))))
-    (funcall function ctx e)
+    (let ((*render-environment* (render-context-environment ctx)))
+      (funcall function ctx e))
     (emitter-result e)))
 
 (defun render-string (syntax source context &key emitter (env *template-environment*))

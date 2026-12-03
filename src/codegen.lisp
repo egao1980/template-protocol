@@ -13,7 +13,9 @@
 ;;;     prototype; where that is NIL, a call to the event's GF.
 ;;;   NIL: every event is a call to the event's GF (any emitter works).
 ;;; Template data enters the form only as quoted strings, numbers and IR
-;;; fragments; names resolve through the registries when the form is made.
+;;; fragments; names resolve through the registries when the form runs, in
+;;; the registries of the RENDER-CONTEXT's environment (the one the
+;;; template was compiled in) and then the global ones (registries.lisp).
 ;;; The limit counters (environment.lisp) live in the generated code and are
 ;;; read from the RENDER-CONTEXT. (:lisp FORM) is spliced in as code.
 ;;;
@@ -505,14 +507,14 @@ render-data lookup (the name of a bound one only under QUOTE)."
           ((:filter :test)
            (let ((x (ge (second a))))
              (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
-               `(%call-entry ,head ,(first a) (list ,x ,@positional) (list ,@keywords)))))
+               `(%call-entry (render-context-environment ,ctx) ,head ,(first a) (list ,x ,@positional) (list ,@keywords)))))
           (:global
            (multiple-value-bind (positional keywords) (%gen-call-args (rest a) g)
-             `(%call-entry :global ,(first a) (list ,@positional) (list ,@keywords))))
+             `(%call-entry (render-context-environment ,ctx) :global ,(first a) (list ,@positional) (list ,@keywords))))
           (:method
            (let ((object (ge (first a))))
              (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
-               `(%call-entry :method ,(second a) (list ,object ,@positional)
+               `(%call-entry (render-context-environment ,ctx) :method ,(second a) (list ,object ,@positional)
                              (list ,@keywords)))))
           (:list `(vector ,@(mapcar #'ge a)))
           (:dict `(%make-dict (list ,@(loop for (k v) in a collect (ge k) collect (ge v)))))

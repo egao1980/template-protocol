@@ -74,6 +74,8 @@
 ;;;     the profile designator as given, the refused form (for a registry
 ;;;     name, the whole (:filter …) / (:test …) / (:method …) / (:global …)
 ;;;     form) and its kind.
+;;;   0.2.1: both take :ENVIRONMENT (default *TEMPLATE-ENVIRONMENT*); names
+;;;     and :safe flags resolve in its registries first (registries.lisp).
 ;;;   Both establish USE-VALUE around each signal: the refused form is
 ;;;   replaced by the restart's value, which is validated in its place, and
 ;;;   the function returns the IR with the replacement (a fresh list; the
@@ -259,7 +261,8 @@
   (recursive nil)      ; the innermost :for is :recursive (no macro between)
   (check nil)          ; ask the profile?
   (profile nil)        ; the resolved profile (NIL: unknown designator, refuse)
-  (designator nil))    ; the designator as given, for conditions
+  (designator nil)     ; the designator as given, for conditions
+  (environment nil))   ; whose registries names resolve in (registries.lisp)
 
 (defun %vcx-with (cx &rest changes &key (in-for nil in-for-p) (in-block nil in-block-p)
                                         (recursive nil recursive-p))
@@ -529,10 +532,10 @@ caller-params. :caller-params only together with :caller."
   "Check that the registry NAME exists, then ask the profile."
   (multiple-value-bind (fn safe)
       (ecase errkind
-        (:filter (find-template-filter name))
-        (:test (find-template-test name))
-        (:global (find-template-global name))
-        (:method (find-template-method :any name)))
+        (:filter (find-template-filter name (vcx-environment cx)))
+        (:test (find-template-test name (vcx-environment cx)))
+        (:global (find-template-global name (vcx-environment cx)))
+        (:method (find-template-method :any name (vcx-environment cx))))
     (unless fn
       (%refuse 'template-forbidden-error :kind errkind :form form
                                          :profile (vcx-designator cx)))
@@ -630,29 +633,36 @@ caller-params. :caller-params only together with :caller."
              (%v-template ir cx))
             (t (%v-ops ir cx))))))
 
-(defun validate-ir (ir)
+(defun validate-ir (ir &key (environment *template-environment*))
   "Check the shape of IR (a :template form or a list of ops), see the file
-header. Return the IR (with USE-VALUE replacements). Signals
-TEMPLATE-SYNTAX-ERROR or TEMPLATE-FORBIDDEN-ERROR."
-  (let ((new (%validate ir (make-vcx))))
+header. Filter, test, global and method names resolve in ENVIRONMENT's
+registries, then the global ones (registries.lisp). Return the IR (with
+USE-VALUE replacements). Signals TEMPLATE-SYNTAX-ERROR or
+TEMPLATE-FORBIDDEN-ERROR."
+  (let ((new (%validate ir (make-vcx :environment environment))))
     (if (equal new ir) ir new)))
 
-(defun validate-template (ir &key (profile :untrusted))
+(defun validate-template (ir &key (profile :untrusted)
+                                 (environment *template-environment*))
   "VALIDATE-IR, then check every op, expression form, filter, test, method
 and global of IR against PROFILE (a profile designator, see profiles.lisp).
-Return the IR. Signals TEMPLATE-FORBIDDEN-ERROR with the source position."
-  (let* ((shaped (validate-ir ir))
+Registry names and their :safe flags come from ENVIRONMENT's registries,
+then the global ones. Return the IR. Signals TEMPLATE-FORBIDDEN-ERROR with
+the source position."
+  (let* ((shaped (validate-ir ir :environment environment))
          (new (%validate shaped (make-vcx :check t
                                           :profile (find-template-profile profile)
-                                          :designator profile))))
+                                          :designator profile
+                                          :environment environment))))
     (if (equal new ir) ir new)))
 
-(defun %expression-validate (expression profile)
-  "Shape and PROFILE check of one expression; the expression (maybe replaced)."
+(defun %expression-validate (expression profile environment)
+  "Shape and PROFILE check of one expression, names resolved in ENVIRONMENT;
+the expression (maybe replaced)."
   (let* ((*template-position* nil)
-         (shaped (%v-expr expression (make-vcx))))
+         (shaped (%v-expr expression (make-vcx :environment environment))))
     (%v-expr shaped (make-vcx :check t :profile (find-template-profile profile)
-                              :designator profile))))
+                              :designator profile :environment environment))))
 
 ;;; ---- Walking the op tree (no checks; IR already validated or lenient) ----
 
