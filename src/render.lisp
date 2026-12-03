@@ -64,11 +64,11 @@ undefined mode, limit counters. One per render."))
 
 (defun %merge-limits (base overrides)
   "BASE (a limits plist) with every key of OVERRIDES replacing BASE's."
-  (let ((merged (copy-list overrides)))
-    (loop for (key value) on base by #'cddr
-          unless (nth-value 2 (get-properties overrides (list key)))
-            do (setf merged (list* key value merged)))
-    merged))
+  (append (loop for (key value) on base by #'cddr
+                append (list key (getf overrides key value)))
+          (loop for (key value) on overrides by #'cddr
+                unless (nth-value 2 (get-properties base (list key)))
+                  append (list key value))))
 
 (defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
   "A fresh RENDER-CONTEXT over DATA (a mapping or NIL) for ENV. 0.2.4:
