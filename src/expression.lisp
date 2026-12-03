@@ -49,6 +49,24 @@ failing expression; CONTINUE: undefined."
       :report "Treat the failing expression as undefined."
       (%undefined-value))))
 
+(defvar *entry-exit* nil
+  "0.2.3: while a registry entry runs (%CALL-ENTRY), a function of one value
+that leaves the entry with that value as the expression's value.")
+
+(defun signal-template-render-error (format-control &rest format-arguments)
+  "0.2.3: for filters, tests, globals and methods: signal
+TEMPLATE-RENDER-ERROR whose message is FORMAT-CONTROL applied to
+FORMAT-ARGUMENTS and whose name, line and column are those of the template
+expression being evaluated. Restarts: USE-VALUE (the value of the failing
+expression) and CONTINUE (undefined). Called from an entry during a render
+it does not return: a restart leaves the entry and its value is the
+expression's (a test's is made T or NIL). Elsewhere it returns the restart's
+value. Unhandled it enters the debugger, as ERROR does."
+  (let ((value (%render-error nil (apply #'format nil format-control format-arguments))))
+    (if *entry-exit*
+        (funcall *entry-exit* value)
+        value)))
+
 (defun %guarded (thunk)
   "FUNCALL THUNK. A foreign ERROR unwinds out of it and becomes a
 TEMPLATE-RENDER-ERROR (the original as cause); TEMPLATE-ERRORs pass through."
@@ -116,38 +134,81 @@ CONTINUE skips the op."
 (defun %op-concat (a b)
   (concatenate 'string (template-string a) (template-string b)))
 
+(defgeneric template-equal (a b)
+  (:documentation "0.2.3: \"==\" (and \"!=\", \"in\" on sequences): true when A
+equals B. Default method: = on two numbers, STRING= on two strings, false
+when only one side is a number or string, EQUALP otherwise. A backend value
+defines its own equality with methods on its class (either argument).")
+  (:method (a b)
+    (cond ((and (numberp a) (numberp b)) (= a b))
+          ((and (stringp a) (stringp b)) (string= a b))
+          ((or (numberp a) (numberp b) (stringp a) (stringp b)) nil)
+          (t (equalp a b)))))
+
 (defun %op-eq (a b)
-  (cond ((and (numberp a) (numberp b)) (= a b))
-        ((and (stringp a) (stringp b)) (string= a b))
-        ((or (numberp a) (numberp b) (stringp a) (stringp b)) nil)
-        (t (equalp a b))))
+  (if (and (realp a) (realp b))         ; fast path: no backend class is a real
+      (= a b)
+      (and (template-equal a b) t)))
 
 (defun %op-ne (a b) (not (%op-eq a b)))
 
-(defun %compare (a b numeric textual)
-  (cond ((and (realp a) (realp b)) (and (funcall numeric a b) t))
-        ((and (stringp a) (stringp b)) (and (funcall textual a b) t))
-        (t (%wrong-type (if (or (realp a) (stringp a)) b a) '(or real string)))))
+(defgeneric template-compare (a b)
+  (:documentation "0.2.3: the order of A and B for \"<\" \"<=\" \">\" \">=\": a
+negative integer (A first), 0 (equal) or a positive integer (B first); NIL
+when they are unordered (every comparison is then false). Default method:
+reals numerically, strings by CHAR<; anything else is a type error (a
+TEMPLATE-RENDER-ERROR in a template).")
+  (:method (a b)
+    (cond ((and (realp a) (realp b)) (cond ((< a b) -1) ((> a b) 1) (t 0)))
+          ((and (stringp a) (stringp b))
+           (cond ((string< a b) -1) ((string> a b) 1) (t 0)))
+          (t (%wrong-type (if (or (realp a) (stringp a)) b a) '(or real string))))))
 
-(defun %op-lt (a b) (%compare a b #'< #'string<))
-(defun %op-le (a b) (%compare a b #'<= #'string<=))
-(defun %op-gt (a b) (%compare a b #'> #'string>))
-(defun %op-ge (a b) (%compare a b #'>= #'string>=))
+(defun %compare (a b numeric test)
+  (if (and (realp a) (realp b))         ; fast path: no backend class is a real
+      (and (funcall numeric a b) t)
+      (let ((order (template-compare a b)))
+        (and order (funcall test order 0) t))))
+
+(defun %op-lt (a b) (%compare a b #'< #'<))
+(defun %op-le (a b) (%compare a b #'<= #'<=))
+(defun %op-gt (a b) (%compare a b #'> #'>))
+(defun %op-ge (a b) (%compare a b #'>= #'>=))
+
+(defgeneric template-contains-p (container item)
+  (:documentation "0.2.3: \"in\": is ITEM in CONTAINER? Default methods: a
+substring of a string (ITEM must be a string), an element of a vector or
+proper list (by TEMPLATE-EQUAL), a key of a mapping (TEMPLATE-GET finds
+it); undefined contains nothing; a number, character or symbol is a type
+error. Other objects: TEMPLATE-GET finds ITEM (a mapping). A backend
+sequence defines its own method (see also TEMPLATE-ITEMS).")
+  (:method (container item)
+    (and (nth-value 1 (template-get container item)) t))
+  (:method ((container string) item)
+    (unless (stringp item) (%wrong-type item 'string))
+    (and (search item container) t))
+  (:method ((container vector) item)
+    (and (find item container :test #'%op-eq) t))
+  (:method ((container list) item)
+    (and (%proper-list-p container) (find item container :test #'%op-eq) t))
+  (:method ((container null) item)
+    (declare (ignore item))
+    nil)
+  (:method ((container template-undefined) item)
+    (declare (ignore item))
+    nil)
+  (:method ((container number) item)
+    (declare (ignore item))
+    (%wrong-type container 'sequence))
+  (:method ((container character) item)
+    (declare (ignore item))
+    (%wrong-type container 'sequence))
+  (:method ((container symbol) item)
+    (declare (ignore item))
+    (%wrong-type container 'sequence)))
 
 (defun %op-in (item container)
-  (cond ((stringp container)
-         (unless (stringp item) (%wrong-type item 'string))
-         (and (search item container) t))
-        ((or (hash-table-p container) (template-dict-p container))
-         (and (nth-value 1 (template-get container item)) t))
-        ((vectorp container)
-         (and (find item container :test #'%op-eq) t))
-        ((and (listp container) (%proper-list-p container))
-         (and (find item container :test #'%op-eq) t))
-        ((template-undefined-p container) nil)
-        ((or (numberp container) (characterp container) (symbolp container))
-         (%wrong-type container 'sequence))
-        (t (and (nth-value 1 (template-get container item)) t))))
+  (and (template-contains-p container item) t))
 
 (defun %op-neg (x)
   (unless (numberp x) (%wrong-type x 'number))
@@ -225,8 +286,10 @@ and values). Errors: TEMPLATE-RENDER-ERROR."
                                        :format-control "No template ~(~A~) ~S~@[ for ~S~]"
                                        :format-arguments
                                        (list kind name (and (eq kind :method) (first args)))))
-        (let ((value (%guarded (lambda ()
-                                 (apply fn (append args (%keyword-arguments keyword-args)))))))
+        (let ((value (block entry
+                       (let ((*entry-exit* (lambda (v) (return-from entry v))))
+                         (%guarded (lambda ()
+                                     (apply fn (append args (%keyword-arguments keyword-args)))))))))
           (if (eq kind :test) (and value t) value)))))
 
 (defun %split-call-args (args)
@@ -329,5 +392,6 @@ Captures write to the capture emitter of a fresh TEXT-EMITTER."
         (ctx (if (typep context 'render-context)
                  context
                  (make-render-context context :env env))))
-    (let ((*render-environment* (render-context-environment ctx)))
+    (let ((*render-environment* (render-context-environment ctx))
+          (*entry-exit* nil))
       (%eval-expr x ctx nil))))

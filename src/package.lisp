@@ -34,6 +34,12 @@
    ;; 0.2.0: namespaces, assignment hook, variables for (:lisp …) (data.lisp)
    #:template-namespace #:make-template-namespace #:template-namespace-p
    #:template-set-attribute #:template-variable
+   ;; 0.2.3: generic data access, ordered namespace attributes (data.lisp,
+   ;; expression.lisp), the render's environment (registries.lisp), render
+   ;; errors from registry entries (expression.lisp)
+   #:template-items #:template-length #:template-equal #:template-compare
+   #:template-contains-p #:template-namespace-attributes
+   #:current-template-environment #:signal-template-render-error
    ;; emitters (emitter.lisp)
    #:emitter #:text-emitter #:text-emitter-stream
    #:builder-emitter #:builder-emitter-stack

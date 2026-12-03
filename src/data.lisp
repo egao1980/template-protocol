@@ -51,6 +51,25 @@
 ;;;
 ;;; THE LOOP OBJECT gains "depth" (1 for a top-level run, +1 per :recurse
 ;;; level) and "depth0" (depth - 1).
+;;;
+;;; ---- 0.2.3: generic data access ----
+;;;
+;;; Every data-model question goes through an exported generic function
+;;; whose default methods are the rules above, in both compile modes:
+;;;   TEMPLATE-GET         x.k / x[k]                      (since T0)
+;;;   TEMPLATE-STRING      output                          (since T0)
+;;;   TEMPLATE-ITEMS       the items a :for walks (loop.length too)
+;;;   TEMPLATE-LENGTH      the item count (for |length filters)
+;;;   TEMPLATE-TRUTHY-P    truth (:if, :not, :and, :or, :cond, :for filters)
+;;;   TEMPLATE-CONTAINS-P  "in"                            (expression.lisp)
+;;;   TEMPLATE-EQUAL       "==" "!=", sequence "in"        (expression.lisp)
+;;;   TEMPLATE-COMPARE     "<" "<=" ">" ">="               (expression.lisp)
+;;; A backend value (a Jinja tuple, an HTML node) acts as a sequence or
+;;; mapping with methods on its class. Reals skip the GF for == and the
+;;; comparisons (no backend class is a real).
+;;; Namespace attributes keep their insertion order on every Lisp
+;;; (TEMPLATE-NAMESPACE-ATTRIBUTES); MAKE-TEMPLATE-NAMESPACE takes
+;;; :ATTRIBUTES.
 
 (defclass template-dict ()
   ((entries :initarg :entries :reader template-dict-entries
@@ -171,27 +190,51 @@ their own methods on this GF; there is no slot or Lisp-level access, so
             ((string= key "depth0") (values (1- (template-loop-depth object)) t))
             (t (%missing key))))))
 
+(defgeneric template-items (object)
+  (:documentation "0.2.3: OBJECT's items for iteration, a sequence (a vector
+or a proper list): what (:for …), TEMPLATE-ITERATE, loop.length and the
+default TEMPLATE-LENGTH see. Default methods: elements of a sequence
+(characters of a string as one-character strings), keys of a hash table or
+TEMPLATE-DICT, nothing for undefined / :null / NIL. Anything else, an
+improper list or a namespace: TEMPLATE-RENDER-ERROR (USE-VALUE another
+iterable, CONTINUE nothing). A backend value acts as a sequence or mapping
+with its own method.")
+  (:method (object)
+    (if (json-protocol:null-p object)
+        #()
+        (template-items
+         (%render-error (make-condition 'type-error :datum object
+                                                    :expected-type 'sequence)))))
+  (:method ((object null)) #())
+  (:method ((object template-undefined)) #())
+  (:method ((object string)) (map 'simple-vector #'string object))
+  (:method ((object vector)) object)
+  (:method ((object cons))
+    (if (%proper-list-p object)
+        object
+        (template-items
+         (%render-error (make-condition 'type-error :datum object
+                                                    :expected-type 'list)))))
+  (:method ((object hash-table))
+    (loop for k being the hash-keys of object collect k))
+  (:method ((object template-dict)) (%dict-keys object)))
+
 (defun %iteration-vector (iterable)
-  "ITERABLE's items as a fresh simple vector (file header of TEMPLATE-ITERATE).
-Not iterable: TEMPLATE-RENDER-ERROR (USE-VALUE another iterable, CONTINUE
-nothing)."
-  (typecase iterable
-    ((or null template-undefined) (vector))
-    (string (map 'simple-vector #'string iterable))
-    (vector (coerce iterable 'simple-vector))
-    (cons (if (%proper-list-p iterable)
-              (coerce iterable 'simple-vector)
-              (%iteration-vector
-               (%render-error (make-condition 'type-error :datum iterable
-                                                          :expected-type 'list)))))
-    (hash-table (coerce (loop for k being the hash-keys of iterable collect k)
-                        'simple-vector))
-    (template-dict (coerce (%dict-keys iterable) 'simple-vector))
-    (t (if (json-protocol:null-p iterable)
-           (vector)
-           (%iteration-vector
-            (%render-error (make-condition 'type-error :datum iterable
-                                                       :expected-type 'sequence)))))))
+  "ITERABLE's items (TEMPLATE-ITERATE) as a simple vector. A simple vector is
+taken as is; everything else goes through TEMPLATE-ITEMS."
+  (let ((items (if (simple-vector-p iterable) iterable (template-items iterable))))
+    (if (simple-vector-p items) items (coerce items 'simple-vector))))
+
+(defgeneric template-length (object)
+  (:documentation "0.2.3: the number of items of OBJECT (Jinja's |length):
+the length of a string or sequence, the entry count of a mapping, 0 for
+undefined / :null / NIL. Default method for other objects: the length of
+TEMPLATE-ITEMS (so a backend sequence needs only that method).")
+  (:method (object) (length (template-items object)))
+  (:method ((object string)) (length object))
+  (:method ((object vector)) (length object))
+  (:method ((object hash-table)) (hash-table-count object))
+  (:method ((object template-dict)) (length (%dict-keys object))))
 
 ;;; Frames of the interpreter (ir.lisp header, SCOPES). Generated code keeps
 ;;; its scopes in Lisp lexical variables, so its RENDER-CONTEXT has no frame
@@ -317,17 +360,17 @@ an object TEMPLATE-GET reads: \"index\" (from 1) \"index0\" \"revindex\"
       (funcall function (svref items i) (%make-loop items i)))
     nil))
 
-(defun template-truthy-p (value)
-  "Template truth of VALUE (file header)."
-  (typecase value
-    (null nil)
-    (template-undefined nil)
-    (number (not (zerop value)))
-    (string (plusp (length value)))
-    (vector (plusp (length value)))
-    (hash-table (plusp (hash-table-count value)))
-    (template-dict (and (template-dict-entries value) t))
-    (t (not (json-protocol:null-p value)))))
+(defgeneric template-truthy-p (value)
+  (:documentation "Template truth of VALUE (file header). 0.2.3: a generic
+function; a backend value may define its own truth (an empty backend
+sequence is false). Default for other objects: true unless :null.")
+  (:method (value) (not (json-protocol:null-p value)))
+  (:method ((value null)) nil)
+  (:method ((value template-undefined)) nil)
+  (:method ((value number)) (not (zerop value)))
+  (:method ((value vector)) (plusp (length value)))
+  (:method ((value hash-table)) (plusp (hash-table-count value)))
+  (:method ((value template-dict)) (and (template-dict-entries value) t)))
 
 (defgeneric template-string (value)
   (:documentation "VALUE as a string for output (file header).")
@@ -353,31 +396,69 @@ an object TEMPLATE-GET reads: \"index\" (from 1) \"index0\" \"revindex\"
 (defclass template-namespace ()
   ((attributes :initform (make-hash-table :test 'equal)
                :reader %namespace-attributes
-               :documentation "name (a string) → value."))
+               :documentation "name (a string) → value.")
+   (order :initform (make-array 4 :adjustable t :fill-pointer 0)
+          :reader %namespace-order
+          :documentation "0.2.3: the names in insertion order."))
   (:documentation "A mutable mapping: the target of (:set-attr …) and the value
-of the global \"namespace\" (file header, NAMESPACES)."))
+of the global \"namespace\" (file header, NAMESPACES). 0.2.3: the initarg
+:ATTRIBUTES (an alist of (name . value), or a mapping) gives the first
+attributes; TEMPLATE-NAMESPACE-ATTRIBUTES lists them in insertion order."))
 
 (defun template-namespace-p (x) (typep x 'template-namespace))
+
+(defun %namespace-put (ns key value)
+  "Set the attribute KEY (a keyword becomes its downcased name) of NS. A new
+name goes last in the order; setting an existing one keeps its place."
+  (let ((name (if (keywordp key) (string-downcase (symbol-name key)) key))
+        (attributes (%namespace-attributes ns)))
+    (unless (nth-value 1 (gethash name attributes))
+      (vector-push-extend name (%namespace-order ns)))
+    (setf (gethash name attributes) value)))
+
+(defun %namespace-add-mapping (ns m)
+  "Copy the entries of M (a hash table, TEMPLATE-DICT, namespace or alist)
+into NS, in M's order (a hash table's is the implementation's)."
+  (flet ((put (k v) (%namespace-put ns k v)))
+    (etypecase m
+      (hash-table (maphash #'put m))
+      (template-namespace
+       (loop for (k . v) in (template-namespace-attributes m) do (put k v)))
+      (template-dict
+       (let ((entries (template-dict-entries m)))
+         (if (%dict-alist-p entries)
+             (loop for (k . v) in entries do (put k v))
+             (loop for (k v) on entries by #'cddr do (put k v)))))
+      (list (loop for (k . v) in m do (put k v))))))
+
+(defmethod initialize-instance :after ((ns template-namespace) &key attributes)
+  (when attributes
+    (%namespace-add-mapping ns attributes)))
+
+(defun template-namespace-attributes (namespace)
+  "0.2.3: a fresh alist ((name . value) …) of NAMESPACE's attributes in the
+order they were first set (on every Lisp; a later assignment keeps the
+place)."
+  (let ((attributes (%namespace-attributes namespace)))
+    (loop for name across (%namespace-order namespace)
+          collect (cons name (gethash name attributes)))))
 
 (defun make-template-namespace (&rest mappings)
   "A fresh TEMPLATE-NAMESPACE holding the entries of MAPPINGS (hash tables,
 TEMPLATE-DICTs or namespaces), later ones winning; keyword keys become their
-downcased names. The namespace does not share structure with MAPPINGS."
-  (let* ((ns (make-instance 'template-namespace))
-         (attributes (%namespace-attributes ns)))
-    (flet ((put (key value)
-             (setf (gethash (if (keywordp key) (string-downcase (symbol-name key)) key)
-                            attributes)
-                   value)))
-      (dolist (m mappings ns)
-        (etypecase m
-          (hash-table (maphash #'put m))
-          (template-namespace (maphash #'put (%namespace-attributes m)))
-          (template-dict
-           (let ((entries (template-dict-entries m)))
-             (if (%dict-alist-p entries)
-                 (loop for (k . v) in entries do (put k v))
-                 (loop for (k v) on entries by #'cddr do (put k v))))))))))
+downcased names. The namespace does not share structure with MAPPINGS.
+0.2.3: MAPPINGS may end with the option :ATTRIBUTES ATTRS (an alist of
+(name . value) or a mapping), applied last. Attributes keep the order in
+which they were first set (TEMPLATE-NAMESPACE-ATTRIBUTES)."
+  (let* ((tail (member :attributes mappings))
+         (ns (make-instance 'template-namespace)))
+    (when (and tail (null (cdr tail)))
+      (error "make-template-namespace: :attributes needs a value"))
+    (dolist (m (ldiff mappings tail))
+      (%namespace-add-mapping ns m))
+    (when tail
+      (%namespace-add-mapping ns (second tail)))
+    ns))
 
 (defmethod template-get ((object template-namespace) key)
   (multiple-value-bind (value found) (gethash key (%namespace-attributes object))
@@ -400,7 +481,7 @@ skips the assignment.")
         :report "Skip this assignment."
         nil)))
   (:method ((object template-namespace) name value)
-    (setf (gethash name (%namespace-attributes object)) value)))
+    (%namespace-put object name value)))
 
 (define-template-global ("namespace" :safe t) (&rest mappings)
   (when (some #'keywordp mappings)
