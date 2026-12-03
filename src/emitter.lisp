@@ -85,23 +85,28 @@ the event's GF. EMITTER is the class prototype.")
     (declare (ignore event emitter-form arg-forms))
     nil))
 
-;;; Text emitter methods: stubbed.
+;;; Text emitter methods.
 
 (defmethod emit-text ((e text-emitter) string)
-  (declare (ignore string))
-  (%not-implemented 'emit-text))
+  (write-string string (text-emitter-stream e))
+  nil)
 
 (defmethod emit-value ((e text-emitter) value position)
-  (declare (ignore value position))
-  (%not-implemented 'emit-value))
+  (declare (ignore position))
+  (template-write-string value (text-emitter-stream e))
+  nil)
 
 (defmethod emitter-result ((e text-emitter))
-  (%not-implemented 'emitter-result))
+  (and (slot-value e 'own-stream-p)
+       (get-output-stream-string (text-emitter-stream e))))
 
 (defmethod emitter-inline-code ((e text-emitter) event emitter-form arg-forms)
   "Inline code for :text and :value (no GF calls), per the brief's example."
-  (declare (ignore event emitter-form arg-forms))
-  (%not-implemented 'emitter-inline-code))
+  (case event
+    (:text `(write-string ,(first arg-forms) (text-emitter-stream ,emitter-form)))
+    (:value `(template-write-string ,(first arg-forms)
+                                    (text-emitter-stream ,emitter-form)))
+    (t nil)))
 
 ;;; Emitter registry (given).
 
@@ -131,3 +136,40 @@ unknown keyword: TEMPLATE-BACKEND-MISSING (role :emitter) with USE-VALUE."
       :report "Use another emitter."
       :interactive (lambda () (list (eval (read))))
       (find-emitter value))))
+
+;;; Capability check (asked of the class prototype, before compiling).
+
+(defvar *prototypes* (make-hash-table :test 'eq)
+  "emitter class → prototype (ALLOCATE-INSTANCE: no initialization).")
+
+(defun %prototype (class)
+  (or (gethash class *prototypes*)
+      (setf (gethash class *prototypes*) (allocate-instance class))))
+
+(defun %emitter-class (designator)
+  "The emitter class (a class object) for DESIGNATOR (FIND-EMITTER)."
+  (let ((x (find-emitter designator)))
+    (if (typep x 'emitter) (class-of x) x)))
+
+(defun %check-emitter (ir designator)
+  "The emitter class for DESIGNATOR after the capability check of IR:
+TEMPLATE-UNSUPPORTED-EMITTER (:elements / :text-only) with USE-VALUE
+(another emitter designator, checked in turn)."
+  (let* ((class (%emitter-class designator))
+         (proto (%prototype class)))
+    (flet ((refuse (reason)
+             (restart-case (%signal 'template-unsupported-emitter
+                                    :emitter designator :reason reason)
+               (use-value (other)
+                 :report "Use another emitter."
+                 :interactive (lambda ()
+                                (format *query-io* "Emitter designator: ")
+                                (force-output *query-io*)
+                                (list (read *query-io*)))
+                 (return-from %check-emitter (%check-emitter ir other))))))
+      (cond ((and (not (member :begin-element (emitter-events proto)))
+                  (%has-element-p ir))
+             (refuse :elements))
+            ((and (emitter-requires-elements-p proto) (template-text-only-p ir))
+             (refuse :text-only)))
+      class)))

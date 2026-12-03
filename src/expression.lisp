@@ -28,9 +28,273 @@
 ;;; TEMPLATE-RENDER-ERROR (cause: the original condition) with USE-VALUE
 ;;; (the expression's value) and CONTINUE (undefined).
 
+;;; ---- Guards: one place turns foreign errors into TEMPLATE-RENDER-ERROR ----
+
+(defun %render-error (cause &optional message)
+  "Signal TEMPLATE-RENDER-ERROR about CAUSE. USE-VALUE: the value of the
+failing expression; CONTINUE: undefined."
+  (restart-case (%signal 'template-render-error :cause cause :message message)
+    (use-value (value)
+      :report "Use a value for the failing expression."
+      :interactive (lambda ()
+                     (format *query-io* "Value: ")
+                     (force-output *query-io*)
+                     (list (read *query-io*)))
+      value)
+    (continue ()
+      :report "Treat the failing expression as undefined."
+      (%undefined-value))))
+
+(defun %guarded (thunk)
+  "FUNCALL THUNK. A foreign ERROR unwinds out of it and becomes a
+TEMPLATE-RENDER-ERROR (the original as cause); TEMPLATE-ERRORs pass through."
+  (let ((cause (block guarded
+                 (handler-bind ((error (lambda (c)
+                                         (unless (typep c 'template-error)
+                                           (return-from guarded c)))))
+                   (return-from %guarded (funcall thunk))))))
+    (%render-error cause)))
+
+(defun %guarded-call (function &rest args)
+  (%guarded (lambda () (apply function args))))
+
+(defun %raise (value)
+  "(:raise VALUE): TEMPLATE-RENDER-ERROR whose message is VALUE's string.
+CONTINUE skips the op."
+  (restart-case (%signal 'template-render-error :message (template-string value))
+    (continue ()
+      :report "Skip the :raise op."
+      nil)))
+
+(defun %no-macro (name)
+  (%render-error (make-condition 'simple-error
+                                 :format-control "No macro ~S"
+                                 :format-arguments (list name))))
+
+;;; ---- Operators (Python / Jinja semantics) ----
+
+(defun %wrong-type (datum expected)
+  (error 'type-error :datum datum :expected-type expected))
+
+(defun %numbers (a b)
+  (unless (numberp a) (%wrong-type a 'number))
+  (unless (numberp b) (%wrong-type b 'number)))
+
+(defun %op-add (a b)
+  (cond ((and (numberp a) (numberp b)) (+ a b))
+        ((and (stringp a) (stringp b)) (concatenate 'string a b))
+        ((and (vectorp a) (vectorp b) (not (stringp a)) (not (stringp b)))
+         (concatenate 'simple-vector a b))
+        (t (%numbers a b))))
+
+(defun %op-sub (a b) (%numbers a b) (- a b))
+
+(defun %op-mul (a b)
+  (cond ((and (numberp a) (numberp b)) (* a b))
+        ((and (stringp a) (integerp b))
+         (with-output-to-string (s) (loop repeat b do (write-string a s))))
+        (t (%numbers a b))))
+
+(defun %op-div (a b)
+  (%numbers a b)
+  (let ((r (/ a b)))
+    (if (floatp r) r (float r 1d0))))
+
+(defun %op-floordiv (a b)
+  (%numbers a b)
+  (let ((q (floor a b)))
+    (if (and (integerp a) (integerp b)) q (float q 1d0))))
+
+(defun %op-mod (a b) (%numbers a b) (mod a b))
+
+(defun %op-pow (a b) (%numbers a b) (expt a b))
+
+(defun %op-concat (a b)
+  (concatenate 'string (template-string a) (template-string b)))
+
+(defun %op-eq (a b)
+  (cond ((and (numberp a) (numberp b)) (= a b))
+        ((and (stringp a) (stringp b)) (string= a b))
+        ((or (numberp a) (numberp b) (stringp a) (stringp b)) nil)
+        (t (equalp a b))))
+
+(defun %op-ne (a b) (not (%op-eq a b)))
+
+(defun %compare (a b numeric textual)
+  (cond ((and (realp a) (realp b)) (and (funcall numeric a b) t))
+        ((and (stringp a) (stringp b)) (and (funcall textual a b) t))
+        (t (%wrong-type (if (or (realp a) (stringp a)) b a) '(or real string)))))
+
+(defun %op-lt (a b) (%compare a b #'< #'string<))
+(defun %op-le (a b) (%compare a b #'<= #'string<=))
+(defun %op-gt (a b) (%compare a b #'> #'string>))
+(defun %op-ge (a b) (%compare a b #'>= #'string>=))
+
+(defun %op-in (item container)
+  (cond ((stringp container)
+         (unless (stringp item) (%wrong-type item 'string))
+         (and (search item container) t))
+        ((or (hash-table-p container) (template-dict-p container))
+         (and (nth-value 1 (template-get container item)) t))
+        ((vectorp container)
+         (and (find item container :test #'%op-eq) t))
+        ((and (listp container) (%proper-list-p container))
+         (and (find item container :test #'%op-eq) t))
+        ((template-undefined-p container) nil)
+        ((or (numberp container) (characterp container) (symbolp container))
+         (%wrong-type container 'sequence))
+        (t (and (nth-value 1 (template-get container item)) t))))
+
+(defun %op-neg (x)
+  (unless (numberp x) (%wrong-type x 'number))
+  (- x))
+
+(defparameter +operator-functions+
+  '(("+" . %op-add) ("-" . %op-sub) ("*" . %op-mul) ("/" . %op-div)
+    ("//" . %op-floordiv) ("%" . %op-mod) ("**" . %op-pow) ("~" . %op-concat)
+    ("==" . %op-eq) ("!=" . %op-ne) ("<" . %op-lt) ("<=" . %op-le)
+    (">" . %op-gt) (">=" . %op-ge) ("in" . %op-in))
+  "Operator string → the runtime function both modes call.")
+
+(defun %operator-function (operator)
+  (or (cdr (assoc operator +operator-functions+ :test #'string=))
+      (error "Unknown template operator ~S" operator)))
+
+(defun %slice (object start stop step)
+  "Python slicing of strings, vectors and lists; the result is of the same kind."
+  (flet ((absent-p (x) (or (null x) (eq x :null) (template-undefined-p x)))
+         (need-integer (x) (unless (integerp x) (%wrong-type x 'integer)) x))
+    (let* ((seq (cond ((stringp object) object)
+                      ((vectorp object) object)
+                      ((and (listp object) (%proper-list-p object))
+                       (coerce object 'simple-vector))
+                      (t (%wrong-type object 'sequence))))
+           (n (length seq))
+           (step (if (absent-p step) 1 (need-integer step))))
+      (when (zerop step)
+        (error "slice step cannot be zero"))
+      (multiple-value-bind (lower upper) (if (plusp step) (values 0 n) (values -1 (1- n)))
+        (flet ((bound (x default)
+                 (if (absent-p x)
+                     default
+                     (let ((v (need-integer x)))
+                       (if (minusp v) (max (+ v n) lower) (min v upper))))))
+          (let* ((from (bound start (if (plusp step) lower upper)))
+                 (to (bound stop (if (plusp step) upper lower)))
+                 (items (loop for i = from then (+ i step)
+                              while (if (plusp step) (< i to) (> i to))
+                              collect (elt seq i))))
+            (cond ((stringp object) (coerce items 'string))
+                  ((listp object) items)
+                  (t (coerce items 'simple-vector)))))))))
+
+(defun %make-dict (keys-and-values)
+  "A fresh EQUAL hash table from the flat list K V K V …"
+  (let ((h (make-hash-table :test 'equal)))
+    (loop for (k v) on keys-and-values by #'cddr do (setf (gethash k h) v))
+    h))
+
+;;; ---- Registry calls ----
+
+(defun %keyword-arguments (names-and-values)
+  "The flat list (\"name\" value …) as keyword arguments. The keyword is the
+existing one (FIND-SYMBOL in KEYWORD); none: an error (render error)."
+  (loop for (name value) on names-and-values by #'cddr
+        for keyword = (find-symbol (string-upcase name) :keyword)
+        unless keyword
+          do (error "No keyword argument ~S is known" name)
+        collect keyword
+        collect value))
+
+(defun %call-entry (kind name args keyword-args)
+  "Call the registry entry NAME of KIND (:filter :test :global :method) with
+the positional ARGS (for :method the object first) and KEYWORD-ARGS (a flat
+list of name strings and values). Errors: TEMPLATE-RENDER-ERROR."
+  (let ((fn (ecase kind
+              (:filter (find-template-filter name))
+              (:test (find-template-test name))
+              (:global (find-template-global name))
+              (:method (find-template-method (first args) name)))))
+    (if (null fn)
+        (%render-error (make-condition 'simple-error
+                                       :format-control "No template ~(~A~) ~S~@[ for ~S~]"
+                                       :format-arguments
+                                       (list kind name (and (eq kind :method) (first args)))))
+        (let ((value (%guarded (lambda ()
+                                 (apply fn (append args (%keyword-arguments keyword-args)))))))
+          (if (eq kind :test) (and value t) value)))))
+
+(defun %split-call-args (args)
+  "(values POSITIONAL KEYWORDS): KEYWORDS a list of (NAME EXPR) from (:kw …)."
+  (let ((positional '()) (keywords '()))
+    (dolist (a args)
+      (if (and (consp a) (eq (car a) :kw))
+          (push (list (second a) (third a)) keywords)
+          (push a positional)))
+    (values (nreverse positional) (nreverse keywords))))
+
+;;; ---- The interpreter's expression evaluator ----
+
+(defun %eval-expr (x ctx)
+  "The value of the validated expression X in the RENDER-CONTEXT CTX. Same
+runtime functions as the generated code (codegen.lisp: %GEN-EXPR)."
+  (cond ((or (stringp x) (realp x)) x)
+        ((eq x :true) t)
+        ((eq x :false) nil)
+        ((eq x :none) :null)
+        (t (multiple-value-bind (core pos) (%strip-at x)
+             (if pos
+                 (let ((*template-position* pos)) (%eval-form core ctx))
+                 (%eval-form core ctx))))))
+
+(defun %eval-call-args (args ctx)
+  "(values POSITIONAL-VALUES KEYWORD-ARGS)."
+  (multiple-value-bind (positional keywords) (%split-call-args args)
+    (values (mapcar (lambda (e) (%eval-expr e ctx)) positional)
+            (loop for (name e) in keywords
+                  collect name collect (%eval-expr e ctx)))))
+
+(defun %eval-form (core ctx)
+  (flet ((ev (e) (%eval-expr e ctx)))
+    (destructuring-bind (head &rest a) core
+      (ecase head
+        (:var (template-lookup ctx (first a)))
+        (:get (%get ctx (ev (first a)) (ev (second a))))
+        (:slice (%guarded-call #'%slice (ev (first a)) (ev (second a))
+                               (ev (third a)) (ev (fourth a))))
+        (:op (%guarded-call (%operator-function (first a)) (ev (second a)) (ev (third a))))
+        (:neg (%guarded-call #'%op-neg (ev (first a))))
+        (:not (not (template-truthy-p (ev (first a)))))
+        (:and (let ((v t))
+                (dolist (e a v)
+                  (setf v (ev e))
+                  (unless (template-truthy-p v) (return v)))))
+        (:or (let ((v nil))
+               (dolist (e a v)
+                 (setf v (ev e))
+                 (when (template-truthy-p v) (return v)))))
+        (:cond (if (template-truthy-p (ev (first a))) (ev (second a)) (ev (third a))))
+        ((:filter :test)
+         (let ((x (ev (second a))))
+           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx)
+             (%call-entry head (first a) (cons x positional) keywords))))
+        (:global
+         (multiple-value-bind (positional keywords) (%eval-call-args (rest a) ctx)
+           (%call-entry :global (first a) positional keywords)))
+        (:method
+         (let ((object (ev (first a))))
+           (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx)
+             (%call-entry :method (second a) (cons object positional) keywords))))
+        (:list (coerce (mapcar #'ev a) 'simple-vector))
+        (:dict (%make-dict (loop for (k v) in a collect (ev k) collect (ev v))))
+        (:lisp (eval (first a)))))))
+
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a
 mapping, NIL, or a RENDER-CONTEXT), in ENV's undefined mode. This is the
 interpreter's expression evaluator; generated code computes the same values."
-  (declare (ignore expression context env))
-  (%not-implemented 'evaluate-expression))
+  (let ((x (%expression-validate expression (environment-profile env)))
+        (ctx (if (typep context 'render-context)
+                 context
+                 (make-render-context context :env env))))
+    (%eval-expr x ctx)))

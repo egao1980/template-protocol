@@ -26,8 +26,15 @@ a registered keyword (FIND-SYNTAX). NAME goes into conditions."))
   (parse-template (find-syntax syntax) source :name name))
 
 (defmethod parse-template ((syntax lisp-syntax) source &key name)
-  (declare (ignore source name))
-  (%not-implemented 'parse-template))
+  (let ((*template-name* (or name *template-name*)))
+    (cond ((stringp source)
+           (%signal 'template-syntax-error
+                    :message "the Lisp syntax takes forms, not text (it has no reader)"))
+          ((and (consp source) (eq (car source) :template)) source)
+          ((listp source) (list* :template (list :syntax :lisp) source))
+          (t (%signal 'template-syntax-error
+                      :message (format nil "not a list of ops or a :template form: ~S"
+                                       source))))))
 
 ;;; Syntax registry (given).
 

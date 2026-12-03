@@ -40,30 +40,112 @@
 (defclass render-context ()
   ((data :initarg :data :initform nil :reader render-context-data)
    (environment :initarg :environment :reader render-context-environment)
-   (bindings :initform '() :accessor render-context-bindings)
-   (counters :initform (make-hash-table :test 'eq) :reader render-context-counters))
+   (bindings :initform '() :accessor render-context-bindings
+             :documentation "Loop, :let and macro-parameter bindings, an alist
+(name . value), innermost first.")
+   (counters :initform (make-hash-table :test 'eq) :reader render-context-counters)
+   (undefined :initarg :undefined :initform :lenient :reader render-context-undefined)
+   (limits :initarg :limits :initform nil :reader render-context-limits)
+   (lifted :initform '() :accessor render-context-lifted
+           :documentation "Limits lifted by CONTINUE for the rest of this render.")
+   (caller :initform nil :accessor render-context-caller
+           :documentation "Inside a macro: (caller-thunk site-bindings outer-caller)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
 undefined mode, limit counters. One per render."))
 
 (defun make-render-context (data &key (env *template-environment*))
   "A fresh RENDER-CONTEXT over DATA (a mapping or NIL) for ENV."
-  (declare (ignore data env))
-  (%not-implemented 'make-render-context))
+  (make-instance 'render-context :data data :environment env
+                                 :undefined (environment-undefined env)
+                                 :limits (environment-limits env)))
+
+(defun %resolve-mode ()
+  (ecase *template-compile-mode*
+    (:compile :compile)
+    (:interpret :interpret)
+    (:auto #+ecl :interpret #-ecl :compile)))
+
+(defun %source-ir (source syntax env name)
+  "SOURCE as IR (file header): parsed with SYNTAX, ENV's syntax for a string,
+as is for a :template form, the :lisp front end for a list of ops."
+  (cond (syntax (parse-template syntax source :name name))
+        ((stringp source) (parse-template (environment-syntax env) source :name name))
+        ((and (consp source) (eq (car source) :template)) source)
+        (t (parse-template :lisp source :name name))))
+
+(defun %function-for (ir class mode)
+  (ecase mode
+    (:compile (compile nil (generate-code ir class)))
+    (:interpret (%interpreter ir))))
 
 (defun compile-template (source &key (env *template-environment*) syntax emitter name)
   "Compile SOURCE to a TEMPLATE (file header)."
-  (declare (ignore source env syntax emitter name))
-  (%not-implemented 'compile-template))
+  (let* ((*template-name* name)
+         (*template-position* nil)
+         (mode (%resolve-mode))
+         (requested (%emitter-class (or emitter (environment-emitter env))))
+         (cache (and (environment-cache-p env) (environment-cache env)))
+         (key (list (environment-loader env) name syntax (environment-profile env)
+                    requested mode source)))
+    (or (and cache (gethash key cache))
+        (let* ((ir (validate-template (%source-ir source syntax env name)
+                                      :profile (environment-profile env)))
+               (class (%check-emitter ir requested))
+               (template (make-instance 'template
+                                        :name name :ir ir :emitter-class class
+                                        :function (%function-for ir class mode)
+                                        :environment env)))
+          (when (and cache (eq class requested))
+            (setf (gethash key cache) template))
+          template))))
+
+(defun %find-named-template (name env)
+  (or (find-template name)
+      (restart-case (%signal 'template-not-found :name name)
+        (use-value (source)
+          :report "Use a template source instead."
+          :interactive (lambda ()
+                         (format *query-io* "Template source: ")
+                         (force-output *query-io*)
+                         (list (read *query-io*)))
+          (compile-template source :env env :name name)))))
+
+(defun %make-emitter (designator class stream)
+  "An emitter instance for DESIGNATOR (or CLASS when NIL); text emitters get
+STREAM."
+  (let ((x (if designator (find-emitter designator) class)))
+    (cond ((typep x 'emitter) x)
+          ((and stream (subtypep x 'text-emitter)) (make-instance x :stream stream))
+          (t (make-instance x)))))
 
 (defun render-template (template context &key emitter stream (env *template-environment*))
   "Render TEMPLATE over CONTEXT (file header)."
-  (declare (ignore template context emitter stream env))
-  (%not-implemented 'render-template))
+  (let* ((template (cond ((typep template 'template) template)
+                         ((and template (symbolp template))
+                          (%find-named-template template env))
+                         (t (compile-template template
+                                              :env env
+                                              :emitter (if (typep emitter 'emitter)
+                                                           (class-of emitter)
+                                                           emitter)))))
+         (class (template-emitter-class template))
+         (e (%make-emitter emitter class stream))
+         (*template-name* (template-name template))
+         (*template-position* nil)
+         (ctx (make-render-context context :env (or (template-environment template) env)))
+         (function (if (eq (class-of e) class)
+                       (template-function template)
+                       ;; Code made for another class may inline its events:
+                       ;; check this emitter, then interpret (GF calls).
+                       (progn (%check-emitter (template-ir template) (class-of e))
+                              (%interpreter (template-ir template))))))
+    (funcall function ctx e)
+    (emitter-result e)))
 
 (defun render-string (syntax source context &key emitter (env *template-environment*))
   "Compile SOURCE in SYNTAX and render it over CONTEXT (file header)."
-  (declare (ignore syntax source context emitter env))
-  (%not-implemented 'render-string))
+  (render-template (compile-template source :syntax syntax :env env :emitter emitter)
+                   context :env env))
 
 (defvar *templates* (make-hash-table :test 'eq)
   "DEFTEMPLATE's registry: symbol → TEMPLATE.")

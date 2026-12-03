@@ -73,7 +73,36 @@ keyword."
 registry entry is marked :safe. BUILTIN-TEMPLATE-PROFILE answers directly;
 policies go through EVALUATE-POLICY as in the file header. This is the hook
 the validator calls; a method on another profile class may answer it
-directly.")
-  (:method (profile kind name &key safe)
-    (declare (ignore profile kind name safe))
-    (%not-implemented 'template-profile-permits-p)))
+directly."))
+
+(defmethod template-profile-permits-p ((profile builtin-template-profile) kind name
+                                       &key safe)
+  (if (string= kind "op")
+      (or (string/= name "lisp") (template-profile-allow-lisp-p profile))
+      (or safe (not (template-profile-safe-entries-only-p profile)))))
+
+(defmethod template-profile-permits-p ((profile symbol) kind name &key safe)
+  "A registered keyword or a DEFPOLICY name. Unknown: refused (fail closed)."
+  (let ((resolved (find-template-profile profile)))
+    (and resolved
+         (not (eq resolved profile))
+         (template-profile-permits-p resolved kind name :safe safe))))
+
+(defun %policy-permits-p (policy kind name safe)
+  (let ((backend (or logic-protocol:*logic-backend* *template-policy-backend*)))
+    (unless backend
+      (%signal 'template-profile-unavailable :profile policy))
+    (let ((logic-protocol:*logic-backend* backend))
+      (eq :permit
+          (stack-policy:decision-effect
+           (stack-policy:evaluate-policy
+            policy
+            (list :action kind :resource name
+                  :context (and safe (list (list "entry" "safe"))))))))))
+
+(defmethod template-profile-permits-p ((profile stack-policy:policy) kind name &key safe)
+  (%policy-permits-p profile kind name safe))
+
+(defmethod template-profile-permits-p ((profile stack-policy:layered-policy) kind name
+                                       &key safe)
+  (%policy-permits-p profile kind name safe))
