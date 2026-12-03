@@ -34,7 +34,9 @@
 ;;;                                  TARGETS a string or a list of strings;
 ;;;                                  BODY and :else lists of ops
 ;;;   (:break) (:continue)           only inside a :for body (not inside a
-;;;                                  macro defined elsewhere)
+;;;                                  macro defined elsewhere, nor inside a
+;;;                                  :caller body). 0.2.2: they may leave
+;;;                                  :capture forms (NEW EXPRESSION FORMS).
 ;;;   (:let ((NAME EXPR)...) . BODY)
 ;;;   (:call NAME (ARG...) &key caller) NAME a string; ARG an expression or
 ;;;                                  (:kw "name" EXPR); :caller a list of ops.
@@ -115,10 +117,19 @@
 ;;;                                  reaches the active emitter. Without an
 ;;;                                  active emitter (EVALUATE-EXPRESSION) the
 ;;;                                  capture emitter of a fresh TEXT-EMITTER.
-;;;                                  (:break) / (:continue) inside BODY are
-;;;                                  syntax errors (even inside a :for), as in
-;;;                                  a macro body; (:call-super) and
-;;;                                  (:recurse …) keep the enclosing rule.
+;;;                                  (:call-super) and (:recurse …) keep the
+;;;                                  enclosing rule. 0.2.2: so do (:break) and
+;;;                                  (:continue): inside a :for body they leave
+;;;                                  any number of enclosing captures and act
+;;;                                  on the innermost :for. The op holding the
+;;;                                  outermost of those captures is abandoned
+;;;                                  at that point: no assignment (a :set or
+;;;                                  :set-attr keeps the old value), nothing
+;;;                                  reaches the active emitter, the capture
+;;;                                  emitters are dropped. Jinja 3.1.6 {% set
+;;;                                  x %}..{% break %}..{% endset %} and
+;;;                                  {% filter %} blocks in a loop: the block
+;;;                                  is compiled inline with a local buffer.
 ;;;   (:call-expr NAME (ARG...) &key caller caller-params)
 ;;;                                  Same arguments as :call. The macro's
 ;;;                                  output, captured as by (:capture …): call
@@ -450,7 +461,7 @@ caller-params. :caller-params only together with :caller."
            (loop for (k v) on options by #'cddr
                  collect k
                  collect (ecase k
-                           (:caller (%v-ops v cx))
+                           (:caller (%v-ops v (%vcx-with cx :in-for nil))) ; 0.2.2: a boundary
                            (:caller-params (%v-params v ":caller-params" cx)))))))
 
 (defun %v-attrs (attrs cx)
@@ -579,7 +590,8 @@ caller-params. :caller-params only together with :caller."
        (list* (%v-expr (first args) cx) (second args) (%v-call-args (cddr args) cx)))
       (:lisp (%arity args 1 1 ":lisp") args)
       ;; 0.2.0 (file header, NEW EXPRESSION FORMS)
-      (:capture (%v-ops args (%vcx-with cx :in-for nil)))
+      ;; 0.2.2: (:break) / (:continue) may leave a capture (no :in-for change).
+      (:capture (%v-ops args cx))
       (:call-expr (%v-call ":call-expr" args cx))
       (:recurse (%arity args 1 1 ":recurse")
        (unless (vcx-recursive cx)

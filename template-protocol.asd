@@ -1,5 +1,5 @@
 (defsystem "template-protocol"
-  :version "0.2.1"
+  :version "0.2.2"
   :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops)"
   :author "egao1980"
   :license "MIT"
@@ -60,7 +60,9 @@
                (:file "undefined-access-test")
                (:file "lisp-variable-test")
                ;; 0.2.1: per-environment registries
-               (:file "env-registry-test"))
+               (:file "env-registry-test")
+               ;; 0.2.2: break / continue out of captures
+               (:file "break-capture-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
