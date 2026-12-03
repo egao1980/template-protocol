@@ -1,6 +1,6 @@
 (defsystem "template-protocol"
-  :version "0.2.2"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops)"
+  :version "0.2.3"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access)"
   :author "egao1980"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
@@ -62,7 +62,9 @@
                ;; 0.2.1: per-environment registries
                (:file "env-registry-test")
                ;; 0.2.2: break / continue out of captures
-               (:file "break-capture-test"))
+               (:file "break-capture-test")
+               ;; 0.2.3: generic data access, #10, #11, #12
+               (:file "data-gf-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

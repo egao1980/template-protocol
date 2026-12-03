@@ -147,7 +147,8 @@ STREAM."
                        ;; check this emitter, then interpret (GF calls).
                        (progn (%check-emitter (template-ir template) (class-of e))
                               (%interpreter (template-ir template))))))
-    (let ((*render-environment* (render-context-environment ctx)))
+    (let ((*render-environment* (render-context-environment ctx))
+          (*entry-exit* nil))
       (funcall function ctx e))
     (emitter-result e)))
 

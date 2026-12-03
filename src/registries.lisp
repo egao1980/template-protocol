@@ -21,8 +21,9 @@
 ;;; filter, test, global and method registry (environment.lisp). The
 ;;; REGISTER-* functions take :ENVIRONMENT (NIL, the default: the global
 ;;; registry); the FIND-* functions take an optional ENVIRONMENT (default
-;;; *TEMPLATE-ENVIRONMENT*) and look there first, then in the global
-;;; registry. An environment entry shadows a global one of the same name,
+;;; *TEMPLATE-ENVIRONMENT*; 0.2.3: CURRENT-TEMPLATE-ENVIRONMENT, which is
+;;; the render's environment during a render) and look there first, then
+;;; in the global registry. An environment entry shadows a global one of the same name,
 ;;; with its own :safe flag. For methods the environment's entries are tried
 ;;; first (most recent first), then the global ones, by OBJECT's type.
 ;;; Everything that resolves a name uses this order: the validator's name
@@ -36,6 +37,13 @@
 (defvar *render-environment* nil
   "The environment of the render (or EVALUATE-EXPRESSION) in progress, for
 TEMPLATE-METHOD (data.lisp), which gets no RENDER-CONTEXT.")
+
+(defun current-template-environment ()
+  "0.2.3: the environment of the render (or EVALUATE-EXPRESSION) in
+progress, else *TEMPLATE-ENVIRONMENT*. A filter that takes another filter or
+test by name (Jinja's map('f'), select('t')) resolves it here; the FIND-*
+functions default to it."
+  (or *render-environment* *template-environment*))
 
 (defvar *filters* (make-hash-table :test 'equal))
 (defvar *tests* (make-hash-table :test 'equal))
@@ -85,7 +93,7 @@ TEMPLATE-METHOD (data.lisp), which gets no RENDER-CONTEXT.")
 the global one. Returns NAME."
   (%register :filter name function safe environment))
 
-(defun find-template-filter (name &optional (environment *template-environment*))
+(defun find-template-filter (name &optional (environment (current-template-environment)))
   "(values function safe-p) of the filter NAME (ENVIRONMENT's, else the
 global one), or NIL."
   (%find :filter name environment))
@@ -95,7 +103,7 @@ global one), or NIL."
 the global one. Returns NAME."
   (%register :test name function safe environment))
 
-(defun find-template-test (name &optional (environment *template-environment*))
+(defun find-template-test (name &optional (environment (current-template-environment)))
   "(values function safe-p) of the test NAME (ENVIRONMENT's, else the
 global one), or NIL."
   (%find :test name environment))
@@ -105,7 +113,7 @@ global one), or NIL."
 the global one. Returns NAME."
   (%register :global name function safe environment))
 
-(defun find-template-global (name &optional (environment *template-environment*))
+(defun find-template-global (name &optional (environment (current-template-environment)))
   "(values function safe-p) of the global NAME (ENVIRONMENT's, else the
 global one), or NIL."
   (%find :global name environment))
@@ -119,7 +127,7 @@ ENVIRONMENT's registry or (NIL) the global one. Returns NAME."
     (setf (gethash name table) (cons (list type function (and safe t)) entries)))
   name)
 
-(defun find-template-method (object name &optional (environment *template-environment*))
+(defun find-template-method (object name &optional (environment (current-template-environment)))
   "(values function safe-p) of the method NAME for OBJECT (the most recently
 registered entry whose type OBJECT is of, ENVIRONMENT's entries before the
 global ones), or NIL. With OBJECT :ANY, the first entry of NAME whatever its
