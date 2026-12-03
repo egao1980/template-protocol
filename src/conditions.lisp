@@ -13,10 +13,13 @@
 ;;;   TEMPLATE-UNSUPPORTED-EMITTER  USE-VALUE emitter another emitter
 ;;;                                 designator (keyword, class name, class)
 ;;;   TEMPLATE-BACKEND-MISSING      USE-VALUE x       the parser / emitter to use
-;;;   TEMPLATE-UNDEFINED-ERROR      USE-VALUE value   the value of the name
+;;;   TEMPLATE-UNDEFINED-ERROR      USE-VALUE value   the value of the name (or
+;;;                                 of the access, 0.2.0)
 ;;;                                 CONTINUE          treat it as undefined
 ;;;   TEMPLATE-RENDER-ERROR         USE-VALUE value   the value of the failing
 ;;;                                 expression; CONTINUE skips the failing op
+;;;                                 (0.2.0: also a :set-attr on a value that
+;;;                                 is not a namespace)
 ;;;   TEMPLATE-LIMIT-EXCEEDED       CONTINUE          lift that limit for the
 ;;;                                 rest of this render
 ;;;   TEMPLATE-NOT-FOUND            USE-VALUE source  the template source
@@ -88,11 +91,17 @@ template-protocol/policy or bind logic-protocol:*logic-backend*"
                      (template-error-profile c)))))
 
 (define-condition template-undefined-error (template-error)
-  ((variable :initarg :variable :reader template-error-variable))
-  (:documentation "Strict undefined mode: a name is missing.")
+  ((variable :initarg :variable :reader template-error-variable
+             :documentation "The missing name; for an access into an undefined
+value (0.2.0), the name that undefined value stands for.")
+   (key :initarg :key :initform nil :reader template-error-key
+        :documentation "0.2.0: the key of a (:get OBJ KEY) whose OBJ is undefined
+(:shallow and :strict modes); NIL otherwise."))
+  (:documentation "A name is missing (:strict mode), or (:get …) reaches into an
+undefined value (:shallow and :strict modes, data.lisp).")
   (:report (lambda (c s)
-             (format s "Template~A: ~S is undefined" (%where c)
-                     (template-error-variable c)))))
+             (format s "Template~A: ~S is undefined~@[ (getting ~S)~]" (%where c)
+                     (template-error-variable c) (template-error-key c)))))
 
 (define-condition template-render-error (template-error)
   ((message :initarg :message :initform nil :reader template-error-message)

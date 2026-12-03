@@ -23,7 +23,11 @@
 ;;;   (:cond t a b)        a if t (truthy) else b; only one branch evaluated
 ;;;   (:filter …) (:test …) (:method …) (:global …) through the registries;
 ;;;                        :test gives T or NIL
-;;;   (:lisp form)         the value of FORM (trusted only)
+;;;   (:lisp form)         the value of FORM (trusted only); 0.2.0: FORM sees
+;;;                        template variables only through TEMPLATE-VARIABLE
+;;;   (:capture . body)    0.2.0: the captured output of BODY (ir.lisp header)
+;;;   (:call-expr …)       0.2.0: a macro's captured output, evaluated lazily
+;;;   (:recurse iter)      0.2.0: the captured output of the recursive :for
 ;;; An error inside a registered function, or an operand of the wrong type:
 ;;; TEMPLATE-RENDER-ERROR (cause: the original condition) with USE-VALUE
 ;;; (the expression's value) and CONTINUE (undefined).
@@ -287,7 +291,11 @@ runtime functions as the generated code (codegen.lisp: %GEN-EXPR)."
              (%call-entry :method (second a) (cons object positional) keywords))))
         (:list (coerce (mapcar #'ev a) 'simple-vector))
         (:dict (%make-dict (loop for (k v) in a collect (ev k) collect (ev v))))
-        (:lisp (eval (first a)))))))
+        (:lisp (eval (first a)))
+        ;; 0.2.0 (ir.lisp header)
+        (:capture (%not-implemented '(interpret :capture)))
+        (:call-expr (%not-implemented '(interpret :call-expr)))
+        (:recurse (%not-implemented '(interpret :recurse)))))))
 
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a

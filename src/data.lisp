@@ -24,6 +24,33 @@
 ;;; one-character string; an integer its decimal digits; undefined and :null
 ;;; "". Other values: the implementation's choice until T1 (the Jinja runtime
 ;;; brings Python's rules).
+;;;
+;;; ---- 0.2.0 ----
+;;;
+;;; UNDEFINED MODES gain :shallow (Jinja's default Undefined): an undefined
+;;; renders as "" and is false, as in :lenient, but (:get OBJ KEY) whose OBJ
+;;; is undefined signals TEMPLATE-UNDEFINED-ERROR with VARIABLE the name the
+;;; undefined stands for (TEMPLATE-UNDEFINED-NAME) and KEY the key; USE-VALUE
+;;; gives the value of the access, CONTINUE makes it undefined (named KEY).
+;;; A missing key of a defined object is still undefined (no error). The
+;;; same access rule holds in :strict mode (where a missing name already
+;;; signals). :lenient keeps T0's rule (access on undefined is undefined,
+;;; silently); :chainable is the explicit chainable mode. The default
+;;; environment mode stays :lenient.
+;;;
+;;; NAMESPACES. A TEMPLATE-NAMESPACE is a mutable mapping, the target of
+;;; (:set-attr …). MAKE-TEMPLATE-NAMESPACE copies the entries of zero or
+;;; more mappings (hash tables, TEMPLATE-DICTs, namespaces), later ones
+;;; winning; keys are strings (a keyword key becomes its downcased name).
+;;; TEMPLATE-GET reads an attribute (missing: undefined); a namespace is
+;;; always true (even when empty) and is not iterable (TEMPLATE-RENDER-ERROR
+;;; in a :for). The global "namespace" (registered :safe) is
+;;; MAKE-TEMPLATE-NAMESPACE over its positional arguments; a keyword
+;;; argument is TEMPLATE-RENDER-ERROR (front ends pass Jinja's
+;;; namespace(a=1) as (:global "namespace" (:dict ("a" 1)))).
+;;;
+;;; THE LOOP OBJECT gains "depth" (1 for a top-level run, +1 per :recurse
+;;; level) and "depth0" (depth - 1).
 
 (defclass template-dict ()
   ((entries :initarg :entries :reader template-dict-entries
@@ -195,7 +222,11 @@ variables: they are reached only through (:global …)."
       (%undefined-value name)))
 
 (defun %get (ctx object key)
-  "(:get OBJECT KEY) in both modes: missing keys follow CTX's undefined mode."
+  "(:get OBJECT KEY) in both modes: missing keys follow CTX's undefined mode.
+0.2.0: an undefined OBJECT in :shallow or :strict mode signals (file header)."
+  (when (and (template-undefined-p object)
+             (member (render-context-undefined ctx) '(:shallow :strict)))
+    (%not-implemented '(:get undefined-access)))
   (multiple-value-bind (value found) (template-get object key)
     (if found value (%undefined ctx key))))
 
@@ -244,3 +275,50 @@ an object TEMPLATE-GET reads: \"index\" (from 1) \"index0\" \"revindex\"
   "Write (TEMPLATE-STRING VALUE) to STREAM; return VALUE."
   (write-string (template-string value) stream)
   value)
+
+;;; ---- 0.2.0: namespaces, attribute assignment, variables for (:lisp …) ----
+
+(defclass template-namespace ()
+  ((attributes :initform (make-hash-table :test 'equal)
+               :reader %namespace-attributes
+               :documentation "name (a string) → value."))
+  (:documentation "A mutable mapping: the target of (:set-attr …) and the value
+of the global \"namespace\" (file header, NAMESPACES)."))
+
+(defun template-namespace-p (x) (typep x 'template-namespace))
+
+(defun make-template-namespace (&rest mappings)
+  "A fresh TEMPLATE-NAMESPACE holding the entries of MAPPINGS (hash tables,
+TEMPLATE-DICTs or namespaces), later ones winning; keyword keys become their
+downcased names. The namespace does not share structure with MAPPINGS."
+  (declare (ignore mappings))
+  (%not-implemented 'make-template-namespace))
+
+(defmethod template-get ((object template-namespace) key)
+  (declare (ignore key))
+  (%not-implemented '(template-get template-namespace)))
+
+(defgeneric template-set-attribute (object name value)
+  (:documentation "(:set-attr TARGET NAME EXPR): store VALUE as the attribute
+NAME (a string) of OBJECT and return VALUE. Only TEMPLATE-NAMESPACE has a
+method; for any other object (context data included: templates never mutate
+it) the default method signals TEMPLATE-RENDER-ERROR, whose CONTINUE restart
+skips the assignment.")
+  (:method (object name value)
+    (declare (ignore object name value))
+    (%not-implemented '(template-set-attribute t)))
+  (:method ((object template-namespace) name value)
+    (declare (ignore name value))
+    (%not-implemented '(template-set-attribute template-namespace))))
+
+(define-template-global ("namespace" :safe t) (&rest mappings)
+  (apply #'make-template-namespace mappings))
+
+(defun template-variable (name)
+  "The value (:var NAME) has at this point of the render: the frames, then
+the render data, in the render's undefined mode (ir.lisp header, SCOPES).
+Meant for trusted (:lisp …) forms, the only way they see template
+variables, in both compile modes. Outside a render (or EVALUATE-EXPRESSION):
+TEMPLATE-RENDER-ERROR."
+  (declare (ignore name))
+  (%not-implemented 'template-variable))

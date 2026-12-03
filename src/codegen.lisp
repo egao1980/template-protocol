@@ -17,6 +17,12 @@
 ;;; The limit counters (environment.lisp) live in the generated code and are
 ;;; read from the RENDER-CONTEXT. (:lisp FORM) is spliced in as code.
 ;;;
+;;; 0.2.0: names resolve statically (ir.lisp header, COMPILE MODE RESOLVES
+;;; NAMES STATICALLY): template-bound names are lexical variables of the
+;;; generated code, interpreted IR uses a chain of frames with the same
+;;; rules. (:lisp FORM) sees no generated variable in either mode; it reads
+;;; template variables with TEMPLATE-VARIABLE.
+;;;
 ;;; *TEMPLATE-COMPILE-MODE*: :compile (COMPILE the form), :interpret (walk
 ;;; the IR with the same runtime functions and limits), :auto (default:
 ;;; :interpret on ECL, else :compile). Both give the same output and the
@@ -207,7 +213,10 @@ scope of the call site."
       (:call (%gen-call a g))
       (:block `(progn ,@(%gen-ops (rest a) g) nil))
       (:call-super nil)
-      (:raise `(%raise ,(%gen-expr (first a) g))))))
+      (:raise `(%raise ,(%gen-expr (first a) g)))
+      ;; 0.2.0 (ir.lisp header: NEW OPS, SCOPES, COMPILE MODE)
+      (:set (%not-implemented '(generate-code :set)))
+      (:set-attr (%not-implemented '(generate-code :set-attr))))))
 
 (defun %gen-for (a g)
   (destructuring-bind ((targets iter &key filter recursive) body &key else) a
@@ -334,7 +343,11 @@ scope of the call site."
                            (list ,@keywords)))))
         (:list `(vector ,@(mapcar #'ge a)))
         (:dict `(%make-dict (list ,@(loop for (k v) in a collect (ge k) collect (ge v)))))
-        (:lisp (first a))))))
+        (:lisp (first a))
+        ;; 0.2.0 (ir.lisp header: NEW EXPRESSION FORMS)
+        (:capture (%not-implemented '(generate-code :capture)))
+        (:call-expr (%not-implemented '(generate-code :call-expr)))
+        (:recurse (%not-implemented '(generate-code :recurse)))))))
 
 (defun generate-code (ir emitter-class)
   "The form (lambda (ctx emitter) …) that renders IR (file header)."
@@ -423,7 +436,10 @@ scope of the call site."
                          (t (%no-macro name))))))
         (:block (%run-ops (rest a) ctx emitter loop))
         (:call-super nil)
-        (:raise (%raise (ev (first a))))))
+        (:raise (%raise (ev (first a))))
+        ;; 0.2.0 (ir.lisp header)
+        (:set (%not-implemented '(interpret :set)))
+        (:set-attr (%not-implemented '(interpret :set-attr)))))
     nil))
 
 (defun %run-attrs (attrs ctx)
