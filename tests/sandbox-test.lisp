@@ -139,3 +139,65 @@
     (ok (signals (compile-template '((:for ("x" (:var "xs")) ((:text "a")))) :env env)
                  'template-forbidden-error))
     (ok (equal (render '((:text "a")) :env env) "a"))))
+
+;;; 0.2.4: :value-size and :integer-digits (operators), per-render limits,
+;;; CHECK-TEMPLATE-LIMIT.
+
+(deftest value-size-limit
+  (dolist (mode +modes+)
+    (ok (equal (render '((:value (:op "*" "ab" 5))) :env (env :limits '(:value-size 10)) :mode mode)
+               "ababababab")
+        (format nil "~(~A~): repetition at the limit" mode))
+    (dolist (ir '(((:value (:op "*" "ab" 6)))
+                  ((:value (:op "*" "a" 1000000000000)))
+                  ((:value (:op "+" "abcdef" "ghijk")))
+                  ((:value (:op "~" "abcdef" 12345)))
+                  ((:value (:op "+" (:list 1 2 3 4 5 6) (:list 1 2 3 4 5))))))
+      (let ((c (limit-condition ir '(:value-size 10) :mode mode)))
+        (ok (and c (eq (template-error-limit c) :value-size)
+                 (eql (template-error-limit-value c) 10))
+            (format nil "~(~A~): ~S" mode ir))))
+    (let ((signals 0))
+      (ok (equal (handler-bind ((template-limit-exceeded
+                                  (lambda (c) (declare (ignore c)) (incf signals) (continue))))
+                   (render '((:value (:op "*" "ab" 6)) (:value (:op "*" "c" 11)))
+                           :env (env :limits '(:value-size 10)) :mode mode))
+                 "ababababababccccccccccc")
+          (format nil "~(~A~): CONTINUE lifts the limit" mode))
+      (ok (= signals 1) (format nil "~(~A~): for the rest of the render" mode)))))
+
+(deftest integer-digits-limit
+  (dolist (mode +modes+)
+    (ok (equal (render '((:value (:op "**" 10 20)) (:text " ") (:value (:op "*" 99999 99999)))
+                       :env (env :limits '(:integer-digits 25)) :mode mode)
+               "100000000000000000000 9999800001")
+        (format nil "~(~A~): under the limit" mode))
+    (ok (equal (render '((:value (:op "**" 1 100000000)) (:value (:op "**" -1 100000001)))
+                       :env (env :limits '(:integer-digits 5)) :mode mode)
+               "1-1")
+        (format nil "~(~A~): powers that cannot grow" mode))
+    (dolist (ir '(((:value (:op "**" 10 (:op "**" 10 10))))
+                  ((:value (:op "**" 2 1000)))
+                  ((:value (:op "*" (:op "**" 10 20) (:op "**" 10 20))))))
+      (let ((c (limit-condition ir '(:integer-digits 25) :mode mode)))
+        (ok (and c (eq (template-error-limit c) :integer-digits))
+            (format nil "~(~A~): ~S stops before computing" mode ir))))))
+
+(deftest per-render-limits
+  (let* ((env (env :limits '(:loop-iterations 3 :output-size 100)))
+         (template (compile-template '((:for ("i" (:global "t-range" 5)) ((:text "x"))))
+                                     :env env)))
+    (ok (signals (render-template template nil) 'template-limit-exceeded)
+        "the environment's limits")
+    (ok (equal (render-template template nil :limits '(:loop-iterations 5)) "xxxxx")
+        "raised for one render")
+    (ok (equal (render-template template nil :limits '(:loop-iterations nil)) "xxxxx")
+        "NIL: no limit for that key")
+    (ok (signals (render-template template nil :limits '(:output-size 2))
+                 'template-limit-exceeded)
+        "the other keys stay")
+    (ok (signals (render-template template nil) 'template-limit-exceeded)
+        "the environment is unchanged")))
+
+(deftest check-template-limit-outside-a-render
+  (ok (null (check-template-limit :value-size most-positive-fixnum)) "a no-op"))

@@ -46,6 +46,17 @@ CONTINUE lifts that limit for the rest of this render."
           (push key (render-context-lifted ctx))))))
   nil)
 
+(defun check-template-limit (key count)
+  "0.2.4: for operators and front-end registry entries that build values:
+during a render (or EVALUATE-EXPRESSION), signal TEMPLATE-LIMIT-EXCEEDED
+when COUNT is over the render's limit KEY (a limits plist key, see
+environment.lisp). CONTINUE lifts that limit for the rest of the render, as
+for the core's own limits. Returns NIL; does nothing outside a render or
+when KEY is unlimited. Call it before building the value."
+  (let ((ctx *render-context*))
+    (when ctx (%limit ctx key count)))
+  nil)
+
 (defun %count (ctx key &optional (n 1))
   "Add N to the counter KEY of CTX and check its limit (only when limited)."
   (when (getf (render-context-limits ctx) key)

@@ -102,18 +102,45 @@ CONTINUE skips the op."
   (unless (numberp a) (%wrong-type a 'number))
   (unless (numberp b) (%wrong-type b 'number)))
 
+;;; 0.2.4 limits (environment.lisp): :value-size for the strings and
+;;; sequences "*", "+" and "~" build, :integer-digits for the integers "*"
+;;; and "**" build, both checked before the value is built.
+
+(defun %digits-at-least (bits)
+  "A lower bound of the decimal digits of an integer of BITS bits."
+  (max 1 (floor (* (max 0 (1- bits)) 30103) 100000)))
+
+(defun %check-product-digits (a b)
+  "Integers A and B: their product's digits against :integer-digits."
+  (let ((la (integer-length a)) (lb (integer-length b)))
+    (when (and (> la 1) (> lb 1))
+      (check-template-limit :integer-digits (%digits-at-least (+ la lb -1))))))
+
+(defun %check-power-digits (a b)
+  "Integers A and B: the digits of A ** B against :integer-digits."
+  (let ((la (integer-length a)))
+    (when (and (> la 1) (/= b 0))
+      (check-template-limit :integer-digits
+                            (%digits-at-least (1+ (* (1- la) (abs b))))))))
+
 (defun %op-add (a b)
   (cond ((and (numberp a) (numberp b)) (+ a b))
-        ((and (stringp a) (stringp b)) (concatenate 'string a b))
+        ((and (stringp a) (stringp b))
+         (check-template-limit :value-size (+ (length a) (length b)))
+         (concatenate 'string a b))
         ((and (vectorp a) (vectorp b) (not (stringp a)) (not (stringp b)))
+         (check-template-limit :value-size (+ (length a) (length b)))
          (concatenate 'simple-vector a b))
         (t (%numbers a b))))
 
 (defun %op-sub (a b) (%numbers a b) (- a b))
 
 (defun %op-mul (a b)
-  (cond ((and (numberp a) (numberp b)) (* a b))
+  (cond ((and (numberp a) (numberp b))
+         (when (and (integerp a) (integerp b)) (%check-product-digits a b))
+         (* a b))
         ((and (stringp a) (integerp b))
+         (check-template-limit :value-size (* (length a) (max b 0)))
          (with-output-to-string (s) (loop repeat b do (write-string a s))))
         (t (%numbers a b))))
 
@@ -129,10 +156,15 @@ CONTINUE skips the op."
 
 (defun %op-mod (a b) (%numbers a b) (mod a b))
 
-(defun %op-pow (a b) (%numbers a b) (expt a b))
+(defun %op-pow (a b)
+  (%numbers a b)
+  (when (and (integerp a) (integerp b)) (%check-power-digits a b))
+  (expt a b))
 
 (defun %op-concat (a b)
-  (concatenate 'string (template-string a) (template-string b)))
+  (let ((a (template-string a)) (b (template-string b)))
+    (check-template-limit :value-size (+ (length a) (length b)))
+    (concatenate 'string a b)))
 
 (defgeneric template-equal (a b)
   (:documentation "0.2.3: \"==\" (and \"!=\", \"in\" on sequences): true when A
@@ -393,5 +425,6 @@ Captures write to the capture emitter of a fresh TEXT-EMITTER."
                  context
                  (make-render-context context :env env))))
     (let ((*render-environment* (render-context-environment ctx))
+          (*render-context* ctx)
           (*entry-exit* nil))
       (%eval-expr x ctx nil))))

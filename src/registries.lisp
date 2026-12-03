@@ -38,6 +38,10 @@
   "The environment of the render (or EVALUATE-EXPRESSION) in progress, for
 TEMPLATE-METHOD (data.lisp), which gets no RENDER-CONTEXT.")
 
+(defvar *render-context* nil
+  "0.2.4: the RENDER-CONTEXT of the render (or EVALUATE-EXPRESSION) in
+progress, for the operators' limits and CHECK-TEMPLATE-LIMIT (codegen.lisp).")
+
 (defun current-template-environment ()
   "0.2.3: the environment of the render (or EVALUATE-EXPRESSION) in
 progress, else *TEMPLATE-ENVIRONMENT*. A filter that takes another filter or

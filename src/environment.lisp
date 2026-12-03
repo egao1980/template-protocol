@@ -14,8 +14,17 @@
 ;;;            render), :recursion (depth of macro calls; 0.2.0: :call-expr
 ;;;            and :recurse levels count too), :include-depth,
 ;;;            :output-size (characters passed to EMIT-TEXT / EMIT-VALUE);
-;;;            a missing key or NIL means no limit. The :untrusted defaults
-;;;            are an open question of the brief; T0 has none.
+;;;            0.2.4: :value-size (characters of a string, elements of a
+;;;            sequence that one operator builds: "*" repetition, "+" and
+;;;            "~" concatenation; checked before the value is built),
+;;;            :integer-digits (decimal digits of an integer that "*" or
+;;;            "**" builds, estimated from the operands' bit lengths before
+;;;            computing it: 10 ** 10 ** 10 stops at once);
+;;;            a missing key or NIL means no limit. Other keys are kept for
+;;;            front ends (CHECK-TEMPLATE-LIMIT, render.lisp). The core sets
+;;;            no defaults: a front end's untrusted presets do
+;;;            (template-backend-jinja 0.2.0). RENDER-TEMPLATE :LIMITS
+;;;            overrides them for one render.
 ;;; FILTERS, TESTS, GLOBALS, METHODS (0.2.1)
 ;;;            this environment's own registries (registries.lisp: looked
 ;;;            up before the global ones). Each is NIL or a list of entries,
