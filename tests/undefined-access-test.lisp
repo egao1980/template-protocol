@@ -69,12 +69,15 @@
 (deftest strict-mode-access-into-undefined
   (dolist (mode +modes+)
     (let ((seen '()))
-      (handler-bind ((template-undefined-error
-                       (lambda (c)
-                         (push (list (template-error-variable c) (template-error-key c)) seen)
-                         (continue))))
-        (ignore-errors (render '((:value (:get (:var "missing") "a")))
-                               :env (env :undefined :strict) :mode mode)))
+      ;; IGNORE-ERRORS outside: its handler would otherwise run first
+      ;; (CLHS 9.1.4.1) and unwind before this handler records anything.
+      (ignore-errors
+        (handler-bind ((template-undefined-error
+                         (lambda (c)
+                           (push (list (template-error-variable c) (template-error-key c)) seen)
+                           (continue))))
+          (render '((:value (:get (:var "missing") "a")))
+                  :env (env :undefined :strict) :mode mode)))
       (ok (equal (reverse seen) '(("missing" nil) ("missing" "a")))
           (format nil "~(~A~): first the missing name, then the access (got ~S)" mode
                   (reverse seen))))))
