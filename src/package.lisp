@@ -13,7 +13,7 @@
    #:template-undefined-error #:template-error-variable
    #:template-render-error #:template-error-cause
    #:template-limit-exceeded #:template-error-limit #:template-error-limit-value
-   #:template-not-found
+   #:template-not-found #:template-profile-unavailable
    ;; IR (ir.lisp)
    #:validate-ir #:validate-template #:template-text-only-p
    ;; registries (registries.lisp)
@@ -23,7 +23,9 @@
    #:register-template-method #:find-template-method #:define-template-method
    ;; trust profiles (profiles.lisp)
    #:template-profile-permits-p #:find-template-profile
-   #:register-template-profile
+   #:register-template-profile #:builtin-template-profile
+   #:template-profile-name #:template-profile-allow-lisp-p
+   #:template-profile-safe-entries-only-p #:*template-policy-backend*
    ;; context data model and runtime (data.lisp)
    #:template-dict #:template-dict-p #:template-dict-entries
    #:template-undefined #:template-undefined-p #:template-undefined-name

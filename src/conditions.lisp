@@ -77,6 +77,16 @@ method or global, or the name is unknown.")
              (format s "No template ~(~A~) registered as ~S"
                      (template-error-role c) (template-error-key c)))))
 
+(define-condition template-profile-unavailable (template-error)
+  ((profile :initarg :profile :reader template-error-profile))
+  (:documentation "A policy profile was asked a question but no logic
+backend is available: LOGIC-PROTOCOL:*LOGIC-BACKEND* and
+*TEMPLATE-POLICY-BACKEND* are both NIL.")
+  (:report (lambda (c s)
+             (format s "Template profile ~S needs a logic backend: load ~
+template-protocol/policy or bind logic-protocol:*logic-backend*"
+                     (template-error-profile c)))))
+
 (define-condition template-undefined-error (template-error)
   ((variable :initarg :variable :reader template-error-variable))
   (:documentation "Strict undefined mode: a name is missing.")

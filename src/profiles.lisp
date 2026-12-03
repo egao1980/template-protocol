@@ -1,64 +1,79 @@
 (in-package #:template-protocol)
 
-;;; Trust profiles (brief: "Safety"). Profiles are policy-protocol policies.
+;;; Trust profiles (brief: "Safety").
 ;;;
 ;;; A PROFILE DESIGNATOR is a keyword registered with REGISTER-TEMPLATE-PROFILE
-;;; (:untrusted and :trusted are built in), a policy-protocol POLICY or
-;;; LAYERED-POLICY, or a symbol naming a DEFPOLICY.
+;;; (:untrusted and :trusted are built in), a BUILTIN-TEMPLATE-PROFILE, a
+;;; policy-protocol POLICY or LAYERED-POLICY, or a symbol naming a DEFPOLICY.
 ;;;
-;;; The question asked per op, expression form and registry entry is a
-;;; policy-protocol request:
+;;; The core needs no logic engine. The built-in profiles are
+;;; BUILTIN-TEMPLATE-PROFILE instances and answer TEMPLATE-PROFILE-PERMITS-P
+;;; directly:
+;;;   :untrusted  every op and expression form except (:lisp …); filters,
+;;;               tests, methods and globals only when marked :safe.
+;;;   :trusted    everything.
+;;;
+;;; Policy profiles are asked through policy-protocol's EVALUATE-POLICY with
+;;; the request
 ;;;   (:action KIND :resource NAME :context CONTEXT)
 ;;; KIND one of "op" (ops and expression forms alike), "filter", "test",
 ;;; "method", "global"; NAME the op's keyword name downcased ("for", "lisp",
 ;;; "var") or the registry name; CONTEXT ((entry "safe")) when the registry
-;;; entry is marked :safe, else NIL.
-;;; Only an effect of :PERMIT permits. :ASK, :FORBID and :NO-DECISION refuse
-;;; (fail closed). When LOGIC-PROTOCOL:*LOGIC-BACKEND* is NIL the question is
-;;; evaluated on a logic-backend-datalog backend.
-;;;
-;;; The built-in profiles below are given (data). Under :untrusted every op
-;;; and expression form is allowed except (:lisp …); filters, tests, methods
-;;; and globals only when marked :safe. :trusted allows everything.
+;;; entry is marked :safe, else NIL. Only :PERMIT permits; :ASK, :FORBID and
+;;; :NO-DECISION refuse (fail closed). The question runs on
+;;; LOGIC-PROTOCOL:*LOGIC-BACKEND*, or when that is NIL on
+;;; *TEMPLATE-POLICY-BACKEND*. When both are NIL a policy profile signals
+;;; TEMPLATE-PROFILE-UNAVAILABLE. Loading the optional system
+;;; template-protocol/policy sets *TEMPLATE-POLICY-BACKEND* to a
+;;; logic-backend-datalog backend.
 
-(stack-policy:defpolicy untrusted-template-profile (:default :forbid)
-  (permit :id "ops" :action "op")
-  (forbid :id "lisp" :action "op" :resource "lisp"
-          :feedback "(:lisp …) needs the :trusted profile")
-  (permit :id "safe-filters" :action "filter" :when (entry "safe"))
-  (permit :id "safe-tests" :action "test" :when (entry "safe"))
-  (permit :id "safe-methods" :action "method" :when (entry "safe"))
-  (permit :id "safe-globals" :action "global" :when (entry "safe")))
+(defclass builtin-template-profile ()
+  ((name :initarg :name :reader template-profile-name)
+   (allow-lisp :initarg :allow-lisp :initform nil
+               :reader template-profile-allow-lisp-p
+               :documentation "Permit the (:lisp …) op and expression form.")
+   (safe-entries-only :initarg :safe-entries-only :initform t
+                      :reader template-profile-safe-entries-only-p
+                      :documentation "Permit filters, tests, methods and
+globals only when the registry entry is marked :safe."))
+  (:documentation "A trust profile that answers TEMPLATE-PROFILE-PERMITS-P
+without a logic engine. Every op other than :lisp is always permitted."))
 
-(stack-policy:defpolicy trusted-template-profile (:default :permit))
+(defvar *template-policy-backend* nil
+  "The logic backend policy profiles are evaluated on when
+LOGIC-PROTOCOL:*LOGIC-BACKEND* is NIL. Set by template-protocol/policy.")
 
 (defvar *profiles*
-  (list (cons :untrusted 'untrusted-template-profile)
-        (cons :trusted 'trusted-template-profile))
-  "keyword → policy designator.")
+  (list (cons :untrusted (make-instance 'builtin-template-profile
+                                        :name :untrusted))
+        (cons :trusted (make-instance 'builtin-template-profile
+                                      :name :trusted :allow-lisp t
+                                      :safe-entries-only nil)))
+  "keyword → profile.")
 
-(defun register-template-profile (keyword policy)
-  "Register POLICY (a policy-protocol policy, layered policy or DEFPOLICY
-name) as the profile KEYWORD. Returns KEYWORD."
+(defun register-template-profile (keyword profile)
+  "Register PROFILE (a BUILTIN-TEMPLATE-PROFILE, a policy-protocol policy,
+layered policy or DEFPOLICY name) as the profile KEYWORD. Returns KEYWORD."
   (check-type keyword keyword)
-  (setf *profiles* (acons keyword policy (remove keyword *profiles* :key #'car)))
+  (setf *profiles* (acons keyword profile (remove keyword *profiles* :key #'car)))
   keyword)
 
 (defun find-template-profile (designator)
-  "The policy for the profile DESIGNATOR (see the file header), or NIL for an
-unknown keyword."
+  "The profile for DESIGNATOR (see the file header), or NIL for an unknown
+keyword."
   (typecase designator
     (keyword (let ((p (cdr (assoc designator *profiles*))))
-               (if (symbolp p) (stack-policy:find-policy p) p)))
+               (if (and p (symbolp p)) (stack-policy:find-policy p) p)))
     (symbol (stack-policy:find-policy designator))
     (t designator)))
 
 (defgeneric template-profile-permits-p (profile kind name &key safe)
   (:documentation "Does PROFILE (a profile designator) permit the KIND
 (\"op\", \"filter\", \"test\", \"method\", \"global\") named NAME? SAFE: the
-registry entry is marked :safe. Asks policy-protocol's EVALUATE-POLICY with the
-request in the file header; true only for :PERMIT. This is the hook the
-validator calls; a method on another profile class may answer it directly.")
+registry entry is marked :safe. BUILTIN-TEMPLATE-PROFILE answers directly;
+policies go through EVALUATE-POLICY as in the file header. This is the hook
+the validator calls; a method on another profile class may answer it
+directly.")
   (:method (profile kind name &key safe)
     (declare (ignore profile kind name safe))
     (%not-implemented 'template-profile-permits-p)))

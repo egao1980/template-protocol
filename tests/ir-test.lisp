@@ -222,3 +222,24 @@
     (destructuring-bind (ir expected) row
       (ok (eq (and (template-text-only-p ir) t) expected)
           (format nil "text-only-p ~S → ~S" ir expected)))))
+
+(deftest builtin-profiles-need-no-logic-backend
+  (let ((logic-protocol:*logic-backend* nil)
+        (*template-policy-backend* nil))
+    (ok (typep (find-template-profile :untrusted) 'builtin-template-profile))
+    (ok (typep (find-template-profile :trusted) 'builtin-template-profile))
+    (ok (template-profile-permits-p :untrusted "op" "for"))
+    (ok (not (template-profile-permits-p :untrusted "op" "lisp")))
+    (ok (template-profile-permits-p :trusted "op" "lisp"))
+    (ok (equal (validate-template '((:text "a")) :profile :untrusted) '((:text "a"))))
+    (let ((p (stack-policy:parse-policy '(defpolicy any (:default :permit)))))
+      (ok (signals (template-profile-permits-p p "op" "text")
+                   'template-profile-unavailable)
+          "a policy profile without any logic backend"))))
+
+(deftest custom-builtin-profile
+  (let ((p (make-instance 'builtin-template-profile :name :lisp-ok
+                                                     :allow-lisp t)))
+    (ok (template-profile-permits-p p "op" "lisp"))
+    (ok (not (template-profile-permits-p p "filter" "x")))
+    (ok (template-profile-permits-p p "filter" "x" :safe t))))
