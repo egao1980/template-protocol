@@ -240,6 +240,12 @@ and values). Errors: TEMPLATE-RENDER-ERROR."
 
 ;;; ---- The interpreter's expression evaluator ----
 
+(defvar *interpreter-loop* nil
+  "0.2.2: NIL or the (break-thunk . continue-thunk) of the innermost :for of
+the op being run (codegen.lisp: %RUN-OP-1). The ops of a (:capture …) in its
+expressions run with it: (:break) / (:continue) may leave a capture (ir.lisp
+header).")
+
 (defun %eval-expr (x ctx &optional emitter)
   "The value of the validated expression X in the RENDER-CONTEXT CTX. Same
 runtime functions as the generated code (codegen.lisp: %GEN-EXPR). EMITTER
@@ -307,7 +313,7 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
         (:capture (%capture emitter
                             (lambda (ce)
                               (%in-frame (ctx (%make-frame (render-context-frame ctx)))
-                                (%run-ops a ctx ce nil)))))
+                                (%run-ops a ctx ce *interpreter-loop*)))))
         (:call-expr (%interpret-call-expr a ctx emitter))
         (:recurse (let ((iterable (ev (first a)))
                         (recurse (render-context-recurse ctx)))

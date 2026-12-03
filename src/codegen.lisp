@@ -90,7 +90,11 @@ together against the :recursion limit."
 
 (defun %capture (emitter function)
   "Call FUNCTION with the capture emitter of EMITTER (NIL: of a fresh
-TEXT-EMITTER); the capture result (emitter.lisp). Nothing reaches EMITTER."
+TEXT-EMITTER); the capture result (emitter.lisp). Nothing reaches EMITTER.
+0.2.2: a (:break) / (:continue) inside FUNCTION leaves it with a non-local
+exit (RETURN-FROM in generated code, a closure in the interpreter): the
+capture emitter is fresh and only reachable from here, so it is simply
+dropped; EMITTER never saw any of its events."
   (let ((capture (emitter-capture-emitter (or emitter (make-instance 'text-emitter)))))
     (funcall function capture)
     (emitter-capture-result capture)))
@@ -404,7 +408,8 @@ site (it closes over the site's variables)."
   (let ((e (gensym "EMITTER")) (pos (gensym "POSITIONAL")) (kws (gensym "KEYWORDS")))
     `(lambda (,e ,pos ,kws)
        (declare (ignorable ,e ,pos ,kws))
-       ,(%gen-frame (%param-bindings params pos kws) ops (%gcx-copy g :emitter e :proto nil)))))
+       ,(%gen-frame (%param-bindings params pos kws) ops (%gcx-copy g :emitter e :proto nil
+                                                                   :brk nil :cont nil)))))
 
 (defun %gen-macro (m g)
   "A LABELS clause (emitter positional keywords caller) for the macro M. G
@@ -529,8 +534,7 @@ render-data lookup (the name of a bound one only under QUOTE)."
           (:capture (let ((ce (gensym "CAPTURE")))
                       `(%capture ,(gcx-emitter g)
                                  (lambda (,ce) (declare (ignorable ,ce))
-                                   ,(%gen-frame '() a (%gcx-copy g :emitter ce :proto nil
-                                                                   :brk nil :cont nil))))))
+                                   ,(%gen-frame '() a (%gcx-copy g :emitter ce :proto nil)))))) ; 0.2.2: keeps brk / cont
           (:call-expr (if (or (assoc (first a) (gcx-macros g) :test #'string=)
                               (string= (first a) "caller"))
                           (let ((ce (gensym "CAPTURE")))
@@ -606,35 +610,36 @@ parameters, like every variable in it, are uninterned symbols."
 
 (defun %run-op-1 (core ctx emitter loop)
   "LOOP: NIL or (break-thunk . continue-thunk) of the innermost :for."
-  (flet ((ev (e) (%eval-expr e ctx emitter)))
-    (destructuring-bind (head &rest a) core
-      (ecase head
-        (:text (%note-text ctx (length (first a)))
-         (emit-text emitter (first a)))
-        (:value (let ((v (ev (first a))))
-                  (%note-value ctx v)
-                  (emit-value emitter v (getf (rest a) :as :text))))
-        (:element (destructuring-bind (tag attrs &rest body) a
-                    (begin-element emitter tag (%run-attrs attrs ctx emitter))
-                    (%run-ops body ctx emitter loop)
-                    (end-element emitter tag)))
-        (:if (%run-ops (if (template-truthy-p (ev (first a))) (second a) (third a))
-                       ctx emitter loop))
-        (:for (%interpret-for a ctx emitter loop))
-        (:break (funcall (car loop)))
-        (:continue (funcall (cdr loop)))
-        (:let (%in-frame (ctx (%make-frame (render-context-frame ctx)))
-                (loop for (name e) in (first a)
-                      do (%frame-set (render-context-frame ctx) name (ev e)))
-                (%run-ops (rest a) ctx emitter loop)))
-        (:call (%interpret-call a ctx emitter loop))
-        (:block (%run-frame (rest a) ctx emitter loop))
-        (:call-super nil)
-        (:raise (%raise (ev (first a))))
-        ;; 0.2.0 (ir.lisp header)
-        (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
-        (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))))
-    nil))
+  (let ((*interpreter-loop* loop))
+    (flet ((ev (e) (%eval-expr e ctx emitter)))
+      (destructuring-bind (head &rest a) core
+        (ecase head
+          (:text (%note-text ctx (length (first a)))
+           (emit-text emitter (first a)))
+          (:value (let ((v (ev (first a))))
+                    (%note-value ctx v)
+                    (emit-value emitter v (getf (rest a) :as :text))))
+          (:element (destructuring-bind (tag attrs &rest body) a
+                      (begin-element emitter tag (%run-attrs attrs ctx emitter))
+                      (%run-ops body ctx emitter loop)
+                      (end-element emitter tag)))
+          (:if (%run-ops (if (template-truthy-p (ev (first a))) (second a) (third a))
+                         ctx emitter loop))
+          (:for (%interpret-for a ctx emitter loop))
+          (:break (funcall (car loop)))
+          (:continue (funcall (cdr loop)))
+          (:let (%in-frame (ctx (%make-frame (render-context-frame ctx)))
+                  (loop for (name e) in (first a)
+                        do (%frame-set (render-context-frame ctx) name (ev e)))
+                  (%run-ops (rest a) ctx emitter loop)))
+          (:call (%interpret-call a ctx emitter))
+          (:block (%run-frame (rest a) ctx emitter loop))
+          (:call-super nil)
+          (:raise (%raise (ev (first a))))
+          ;; 0.2.0 (ir.lisp header)
+          (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
+          (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))))))
+  nil)
 
 (defun %interpret-for (a ctx emitter loop)
   (destructuring-bind ((targets iter &key filter recursive) body &key else) a
@@ -682,7 +687,7 @@ earlier parameters."
                                     (and default
                                          (lambda () (%eval-expr default ctx emitter))))))))
 
-(defun %interpret-caller (ops params ctx loop)
+(defun %interpret-caller (ops params ctx)
   "The caller function (emitter positional keywords) of a call at the
 current point: a frame on the call site's chain."
   (let ((site (render-context-frame ctx))
@@ -693,9 +698,10 @@ current point: a frame on the call site's chain."
                                 (render-context-caller site-caller)
                                 (render-context-recurse site-recurse))
         (%interpret-params params positional keywords ctx emitter)
-        (%run-ops ops ctx emitter loop)))))
+        ;; 0.2.2: a caller body is a loop boundary
+        (%run-ops ops ctx emitter nil)))))
 
-(defun %interpret-call (a ctx emitter loop)
+(defun %interpret-call (a ctx emitter)
   "A macro call (:call, or the call inside :call-expr) rendering to EMITTER."
   (destructuring-bind (name args &key caller caller-params) a
     (let ((def (assoc name *interpreter-macros* :test #'string=)))
@@ -706,7 +712,7 @@ current point: a frame on the call site's chain."
                                   collect (cons n (%eval-expr e ctx emitter)))))
               (if def
                   (let ((caller-fn (and caller
-                                        (%interpret-caller caller caller-params ctx loop))))
+                                        (%interpret-caller caller caller-params ctx))))
                     (%with-recursion
                      ctx
                      (lambda ()
@@ -725,7 +731,7 @@ current point: a frame on the call site's chain."
   "(:call-expr …) in the interpreter: the captured output of the call."
   (if (or (assoc (first a) *interpreter-macros* :test #'string=)
           (string= (first a) "caller"))
-      (%capture emitter (lambda (ce) (%interpret-call a ctx ce nil)))
+      (%capture emitter (lambda (ce) (%interpret-call a ctx ce)))
       (%no-macro (first a))))
 
 (defun %run-attrs (attrs ctx emitter)
