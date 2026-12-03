@@ -52,6 +52,8 @@
    #:template-environment #:make-template-environment #:*template-environment*
    #:environment-profile #:environment-undefined #:environment-emitter
    #:environment-limits
+   ;; 0.2.4: limits for operators and front-end entries (codegen.lisp)
+   #:check-template-limit
    ;; expressions (expression.lisp)
    #:evaluate-expression
    ;; code generator (codegen.lisp)

@@ -13,7 +13,7 @@
 ;;;   anything is compiled or run. EMITTER defaults to ENV's emitter.
 ;;;   Cached in ENV (environment.lisp): the same key gives the EQ template.
 ;;;   Conditions carry NAME.
-;;; RENDER-TEMPLATE template context &key emitter stream env → result
+;;; RENDER-TEMPLATE template context &key emitter stream env limits → result
 ;;;   TEMPLATE a TEMPLATE, a symbol naming a DEFTEMPLATE, or anything
 ;;;   COMPILE-TEMPLATE takes (compiled with ENV). CONTEXT a mapping or NIL.
 ;;;   EMITTER an emitter instance, or a designator (instantiated; for a
@@ -22,7 +22,9 @@
 ;;;   without STREAM, NIL with STREAM. A fresh RENDER-CONTEXT per call holds
 ;;;   the context data, bindings, ENV's undefined mode and limit counters
 ;;;   (a DEFTEMPLATE's ENV defaults to one with the :trusted profile and no
-;;;   limits).
+;;;   limits). 0.2.4: LIMITS, a plist, replaces the template's
+;;;   environment's limits key by key for this render (a NIL value: no
+;;;   limit for that key); without it the environment's limits apply.
 ;;; RENDER-STRING syntax source context &key emitter env → string
 ;;;   (render-template (compile-template source :syntax syntax :env env
 ;;;    :emitter emitter) context).
@@ -60,11 +62,22 @@ function (emitter positional keywords)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
 undefined mode, limit counters. One per render."))
 
-(defun make-render-context (data &key (env *template-environment*))
-  "A fresh RENDER-CONTEXT over DATA (a mapping or NIL) for ENV."
+(defun %merge-limits (base overrides)
+  "BASE (a limits plist) with every key of OVERRIDES replacing BASE's."
+  (let ((merged (copy-list overrides)))
+    (loop for (key value) on base by #'cddr
+          unless (nth-value 2 (get-properties overrides (list key)))
+            do (setf merged (list* key value merged)))
+    merged))
+
+(defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
+  "A fresh RENDER-CONTEXT over DATA (a mapping or NIL) for ENV. 0.2.4:
+LIMITS, a plist, replaces ENV's limits key by key (a NIL value: no limit)."
   (make-instance 'render-context :data data :environment env
                                  :undefined (environment-undefined env)
-                                 :limits (environment-limits env)))
+                                 :limits (if limits-p
+                                             (%merge-limits (environment-limits env) limits)
+                                             (environment-limits env))))
 
 (defun %resolve-mode ()
   (ecase *template-compile-mode*
@@ -126,7 +139,8 @@ STREAM."
           ((and stream (subtypep x 'text-emitter)) (make-instance x :stream stream))
           (t (make-instance x)))))
 
-(defun render-template (template context &key emitter stream (env *template-environment*))
+(defun render-template (template context &key emitter stream (env *template-environment*)
+                                             (limits nil limits-p))
   "Render TEMPLATE over CONTEXT (file header)."
   (let* ((template (cond ((typep template 'template) template)
                          ((and template (symbolp template))
@@ -140,7 +154,9 @@ STREAM."
          (e (%make-emitter emitter class stream))
          (*template-name* (template-name template))
          (*template-position* nil)
-         (ctx (make-render-context context :env (or (template-environment template) env)))
+         (ctx (apply #'make-render-context context
+                     :env (or (template-environment template) env)
+                     (and limits-p (list :limits limits))))
          (function (if (eq (class-of e) class)
                        (template-function template)
                        ;; Code made for another class may inline its events:
@@ -148,6 +164,7 @@ STREAM."
                        (progn (%check-emitter (template-ir template) (class-of e))
                               (%interpreter (template-ir template))))))
     (let ((*render-environment* (render-context-environment ctx))
+          (*render-context* ctx)
           (*entry-exit* nil))
       (funcall function ctx e))
     (emitter-result e)))
