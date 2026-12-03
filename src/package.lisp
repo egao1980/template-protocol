@@ -31,11 +31,16 @@
    #:template-undefined #:template-undefined-p #:template-undefined-name
    #:template-get #:template-lookup #:template-method #:template-iterate
    #:template-truthy-p #:template-string #:template-write-string
+   ;; 0.2.0: namespaces, assignment hook, variables for (:lisp …) (data.lisp)
+   #:template-namespace #:make-template-namespace #:template-namespace-p
+   #:template-set-attribute #:template-variable
    ;; emitters (emitter.lisp)
    #:emitter #:text-emitter #:text-emitter-stream
    #:builder-emitter #:builder-emitter-stack
    #:begin-element #:end-element #:emit-text #:emit-value #:emitter-result
    #:emitter-events #:emitter-requires-elements-p #:emitter-inline-code
+   ;; 0.2.0: captures (emitter.lisp)
+   #:emitter-capture-emitter #:emitter-capture-result
    #:register-emitter #:find-emitter
    ;; environment (environment.lisp)
    #:template-environment #:make-template-environment #:*template-environment*

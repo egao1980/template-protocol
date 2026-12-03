@@ -21,9 +21,9 @@ Brief: cl-stack [`docs/capabilities/template.md`](https://github.com/egao1980/cl
 | System | |
 |--------|--|
 | `template-protocol` | package `template-protocol` (`stack-template`) |
-| `template-protocol/tests` | the sealed Rove contract (T0) |
+| `template-protocol/tests` | the sealed Rove contract (T0, and the 0.2.0 IR) |
 
-Status: **T0 contract** (team-solve). The public surface, conditions, classes and registries are in place; the rest is stubbed, and the tests fail until it is implemented. Not published yet.
+Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set …)` with lexical scopes, namespaces and `(:set-attr …)`, `(:capture …)`, macro calls as expressions (`(:call-expr …)`), caller parameters, recursive loops (`(:recurse …)`), the `:shallow` undefined mode, and `(:lisp …)` reading template variables through `template-variable`. The rules are in the "0.2.0 ADDITIONS" section of `src/ir.lisp`; the new behaviour is stubbed and its tests fail until it is implemented.
 
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 

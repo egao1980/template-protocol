@@ -108,6 +108,31 @@ the event's GF. EMITTER is the class prototype.")
                                     (text-emitter-stream ,emitter-form)))
     (t nil)))
 
+;;; ---- 0.2.0: captures (ir.lisp header, :capture, :call-expr, :recurse) ----
+;;;
+;;; A capture renders ops into a fresh emitter and turns what it got into a
+;;; value. Generated code inside a capture calls the event GFs on the
+;;; capture emitter (no inline code of the outer class).
+
+(defgeneric emitter-capture-emitter (emitter)
+  (:documentation "A fresh emitter that collects the output of a capture made
+while EMITTER is active. Default (any EMITTER): a fresh TEXT-EMITTER with its
+own string. TEXT-EMITTER and its subclasses: a fresh instance of the same
+class (MAKE-INSTANCE with no initargs), writing to its own string, so the
+captured text follows the active emitter's rules (escaping, for example).")
+  (:method ((e emitter))
+    (make-instance 'text-emitter))
+  (:method ((e text-emitter))
+    (make-instance (class-of e))))
+
+(defgeneric emitter-capture-result (capture-emitter)
+  (:documentation "The value of a capture whose output went to CAPTURE-EMITTER
+(made by EMITTER-CAPTURE-EMITTER). Default: (EMITTER-RESULT capture-emitter),
+a string for a text emitter. An escaping emitter returns a value it will
+not escape again (T2: html-protocol's safe-html).")
+  (:method ((e emitter))
+    (emitter-result e)))
+
 ;;; Emitter registry (given).
 
 (defvar *emitters* (list (cons :text 'text-emitter)))

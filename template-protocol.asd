@@ -1,6 +1,6 @@
 (defsystem "template-protocol"
-  :version "0.1.0"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0)"
+  :version "0.2.0"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops)"
   :author "egao1980"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
@@ -33,7 +33,7 @@
   :components ((:file "policy")))
 
 (defsystem "template-protocol/tests"
-  :description "Sealed T0 contract: IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox"
+  :description "Sealed T0 contract (IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox) and the 0.2.0 IR contract"
   :depends-on ("template-protocol" "template-protocol/policy"
                (:version "rove" "0.11.1"))
   :pathname "tests"
@@ -49,7 +49,16 @@
                (:file "deftemplate-test")
                (:file "compile-test")
                (:file "undefined-test")
-               (:file "sandbox-test"))
+               (:file "sandbox-test")
+               ;; 0.2.0 IR contract
+               (:file "support-ir2")
+               (:file "ir2-test")
+               (:file "scope-test")
+               (:file "namespace-test")
+               (:file "capture-test")
+               (:file "recursive-test")
+               (:file "undefined-access-test")
+               (:file "lisp-variable-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

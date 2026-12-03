@@ -78,6 +78,133 @@
 ;;;   replaced by the restart's value, which is validated in its place, and
 ;;;   the function returns the IR with the replacement (a fresh list; the
 ;;;   input is never modified). Without a replacement they return IR itself.
+;;;
+;;; ===================== 0.2.0 ADDITIONS (normative) =====================
+;;;
+;;; NEW OPS
+;;;   (:set NAME EXPR)               NAME a string. Assign EXPR's value to
+;;;                                  NAME in the innermost scope (SCOPES).
+;;;                                  Jinja {% set x = E %}; block set is
+;;;                                  (:set NAME (:capture . BODY)), with a
+;;;                                  filter (:set NAME (:filter F (:capture
+;;;                                  . BODY) ARGS...)) — no third argument.
+;;;   (:set-attr TARGET ATTR EXPR)   TARGET an expression, ATTR a string.
+;;;                                  (TEMPLATE-SET-ATTRIBUTE target attr value),
+;;;                                  data.lisp: only a TEMPLATE-NAMESPACE takes
+;;;                                  it; anything else is TEMPLATE-RENDER-ERROR
+;;;                                  (CONTINUE skips the op). Jinja
+;;;                                  {% set ns.a = E %}.
+;;;   (:call NAME (ARG...) &key caller caller-params)
+;;;                                  :call gains :caller-params (PARAM...),
+;;;                                  PARAM as a macro's (a string or (STRING
+;;;                                  DEFAULT-EXPR)); only together with
+;;;                                  :caller. Inside the macro,
+;;;                                  (:call "caller" (ARG...)) and
+;;;                                  (:call-expr "caller" (ARG...)) bind them
+;;;                                  like a macro call binds its parameters.
+;;;                                  Jinja {% call(x) m() %}.
+;;;
+;;; NEW EXPRESSION FORMS
+;;;   (:capture . BODY)              BODY a list of ops, a scope. Renders BODY
+;;;                                  into (EMITTER-CAPTURE-EMITTER active-emitter)
+;;;                                  (emitter.lisp) and its value is
+;;;                                  (EMITTER-CAPTURE-RESULT capture-emitter):
+;;;                                  a string for the text emitter. Nothing
+;;;                                  reaches the active emitter. Without an
+;;;                                  active emitter (EVALUATE-EXPRESSION) the
+;;;                                  capture emitter of a fresh TEXT-EMITTER.
+;;;                                  (:break) / (:continue) inside BODY are
+;;;                                  syntax errors (even inside a :for), as in
+;;;                                  a macro body; (:call-super) and
+;;;                                  (:recurse …) keep the enclosing rule.
+;;;   (:call-expr NAME (ARG...) &key caller caller-params)
+;;;                                  Same arguments as :call. The macro's
+;;;                                  output, captured as by (:capture …): call
+;;;                                  NAME with its output going to a capture
+;;;                                  emitter; the value is the capture result.
+;;;                                  Evaluated only where and when the form is
+;;;                                  evaluated, so (:and …), (:or …) and
+;;;                                  (:cond …) short-circuit it. NAME "caller"
+;;;                                  inside a macro: the caller's output. An
+;;;                                  unknown NAME: TEMPLATE-RENDER-ERROR when
+;;;                                  evaluated (as for :call). Jinja m(args)
+;;;                                  and caller(args) inside expressions.
+;;;   (:recurse ITER)                Only inside the body (or :else) of a :for
+;;;                                  whose spec has :recursive T, when that
+;;;                                  :for is the innermost enclosing :for and
+;;;                                  no macro boundary lies between them
+;;;                                  (:capture does not count as a boundary).
+;;;                                  Runs that same :for (targets, :filter,
+;;;                                  body, :else) over ITER one level deeper
+;;;                                  and returns its output, captured as by
+;;;                                  (:capture …). Each recursive run starts
+;;;                                  from the bindings visible at the :for
+;;;                                  itself (not those of the calling
+;;;                                  iteration). Jinja loop(children).
+;;;   :recursive                     in a :for spec: T or NIL (other values
+;;;                                  are a syntax error). The loop object
+;;;                                  gains "depth" (from 1) and "depth0" (from
+;;;                                  0), the recursion level, in every :for.
+;;;
+;;; SCOPES. Scopes are a chain of frames. These open a frame: the template
+;;; body; a macro body (on each call); each iteration of a :for body (and
+;;; its :else); a :let body (the frame holds the :let's bindings); a :block
+;;; body; a :caller body (on each call of the caller); a :capture body.
+;;; :if branches and :element bodies do NOT open a frame.
+;;;   (:set NAME EXPR) writes NAME in the innermost frame: from that op to
+;;;   the end of the frame, NAME is EXPR's value. It shadows outer frames
+;;;   and the render data; a second :set of NAME in the same frame replaces
+;;;   the value. When the frame ends the outer values are visible again,
+;;;   unchanged.
+;;;   (:var NAME) looks in the frames innermost first, then in the render
+;;;   data (TEMPLATE-LOOKUP's rules). Globals stay outside the variable
+;;;   chain: they are reached only through (:global …), as in 0.1.0.
+;;;   A :for iteration starts from the bindings at the start of the loop
+;;;   plus the targets and "loop": a :set in one iteration is seen neither
+;;;   by the next iteration nor after the loop. A :set inside an :if branch
+;;;   belongs to the frame around the :if, so it is visible after the :if.
+;;;   A macro body sees its parameters and its own :set names, then the
+;;;   TOP-LEVEL frame (the names :set writes in the template body's frame,
+;;;   :if branches included, with the values they have when the macro is
+;;;   called; a name not yet set falls through), then the render data. It never sees the caller's locals (loop targets,
+;;;   :let bindings, :set inside loops or other frames). A :caller body
+;;;   sees the frames of its call site. Namespaces (data.lisp) are heap
+;;;   values: a :set-attr is visible wherever the namespace is reachable.
+;;;
+;;; COMPILE MODE RESOLVES NAMES STATICALLY. In the code GENERATE-CODE
+;;; makes, every name the template binds (:set, :let, :for targets and
+;;; "loop", macro and caller parameters) is a Lisp lexical variable: one
+;;; LET per frame, SETQ for a :set that writes a name already bound in the
+;;; same frame, and a loop body that starts with (let ((x x)) …) for each
+;;; name it sets, so it reads the outer value until it sets its own and
+;;; the outer variable is unchanged after the loop. A name read before
+;;; any :set of it in the frame that will hold it reads the outer value
+;;; (or the render data). Only names the template never binds compile to a
+;;; render-data lookup. No runtime call receives a bound name's string
+;;; (scope-test checks this). Template-level :set names the macros read
+;;; are variables around the macros' LABELS. Interpret mode implements the
+;;; same rules with a real chain of frames. Both modes give the same
+;;; output on every case of the scoping table (scope-test).
+;;;
+;;; (:lisp FORM), both modes (template-protocol#3): FORM sees no lexical
+;;; variable or function of the generated code and none of the
+;;; interpreter's; it reads template variables only through
+;;; (TEMPLATE-VARIABLE name) (data.lisp), which returns what (:var name)
+;;; would at that point (frames, then render data, in the render's
+;;; undefined mode).
+;;;
+;;; VALIDATION. Every new op and form goes through VALIDATE-IR (shape, as
+;;; above) and VALIDATE-TEMPLATE (the profile is asked with kind "op" and
+;;; the names "set", "set-attr", "capture", "call-expr", "recurse"). The
+;;; built-in :untrusted profile permits them all (none evaluates Lisp).
+;;; (:lisp …) anywhere inside them is refused under :untrusted as
+;;; everywhere else. TEMPLATE-TEXT-ONLY-P and the emitter capability check
+;;; look into :capture bodies and :caller bodies of :call-expr too.
+;;;
+;;; LIMITS. :recursion counts the depth of macro calls (:call and
+;;; :call-expr) and of :recurse levels together. :output-size counts every
+;;; character passed to EMIT-TEXT / EMIT-VALUE, inside captures too, and
+;;; again when a captured value is written by (:value …).
 
 
 ;;; ---- Dynamic state shared by the validator, generated code and the
@@ -103,13 +230,14 @@
 
 (defparameter +ops+
   '(:text :value :element :attr :if :for :break :continue :let :call :block
-    :call-super :raise)
-  "Op heads. :attr is an op only inside an :element's attribute list.")
+    :call-super :raise :set :set-attr)
+  "Op heads. :attr is an op only inside an :element's attribute list.
+:set and :set-attr are 0.2.0.")
 
 (defparameter +expression-forms+
   '(:var :get :slice :op :neg :not :and :or :cond :filter :test :method :global
-    :list :dict :lisp)
-  "Expression form heads.")
+    :list :dict :lisp :capture :call-expr :recurse)
+  "Expression form heads. :capture, :call-expr and :recurse are 0.2.0.")
 
 (defparameter +operators+
   '("+" "-" "*" "/" "//" "%" "**" "~" "==" "!=" "<" "<=" ">" ">=" "in"))
@@ -128,15 +256,18 @@
 
 (defstruct (vcx (:copier %copy-vcx))
   (in-for nil) (in-block nil)
+  (recursive nil)      ; the innermost :for is :recursive (no macro between)
   (check nil)          ; ask the profile?
   (profile nil)        ; the resolved profile (NIL: unknown designator, refuse)
   (designator nil))    ; the designator as given, for conditions
 
-(defun %vcx-with (cx &rest changes &key (in-for nil in-for-p) (in-block nil in-block-p))
+(defun %vcx-with (cx &rest changes &key (in-for nil in-for-p) (in-block nil in-block-p)
+                                        (recursive nil recursive-p))
   (declare (ignore changes))
   (let ((new (%copy-vcx cx)))
     (when in-for-p (setf (vcx-in-for new) in-for))
     (when in-block-p (setf (vcx-in-block new) in-block))
+    (when recursive-p (setf (vcx-recursive new) recursive))
     new))
 
 (defun %refuse (type &rest initargs)
@@ -250,6 +381,8 @@ VAR bound to the replacement."
          (%syntax ":for needs (TARGETS ITER &key filter recursive), got ~S" spec))
        (destructuring-bind (targets iter &rest spec-options) spec
          (%plist-check spec-options '(:filter :recursive) ":for")
+         (unless (member (getf spec-options :recursive) '(t nil))
+           (%syntax ":for :recursive must be T or NIL, got ~S" (getf spec-options :recursive)))
          (unless (or (stringp targets)
                      (and (consp targets) (%proper-list-p targets)
                           (every #'stringp targets)))
@@ -258,10 +391,12 @@ VAR bound to the replacement."
                                 (loop for (k v) on spec-options by #'cddr
                                       collect k
                                       collect (if (eq k :filter) (%v-expr v cx) v))))
-               (new-body (%v-ops body (%vcx-with cx :in-for t))))
-           (list* new-spec new-body
+               (recursive (getf spec-options :recursive)))
+           (list* new-spec
+                  (%v-ops body (%vcx-with cx :in-for t :recursive recursive))
                   (loop for (k v) on options by #'cddr
-                        collect k collect (%v-ops v cx)))))))
+                        collect k
+                        collect (%v-ops v (%vcx-with cx :recursive recursive))))))))
     ((:break :continue) (%arity args 0 0 (%head-name head))
      (unless (vcx-in-for cx)
        (%syntax "(~S) is allowed only inside a :for body" head))
@@ -277,15 +412,7 @@ VAR bound to the replacement."
                        (list (first b) (%v-expr (second b) cx)))
                      bindings)
              (%v-ops body cx))))
-    (:call (%arity args 2 nil ":call")
-     (destructuring-bind (name call-args &rest options) args
-       (%need-string name "a :call name")
-       (%plist-check options '(:caller) ":call")
-       (unless (%proper-list-p call-args)
-         (%syntax ":call arguments must be a list, got ~S" call-args))
-       (list* name (%v-call-args call-args cx)
-              (loop for (k v) on options by #'cddr
-                    collect k collect (%v-ops v cx)))))
+    (:call (%v-call ":call" args cx))
     (:block (%arity args 1 nil ":block")
      (%need-string (first args) "a :block name")
      (cons (first args) (%v-ops (rest args) (%vcx-with cx :in-block t))))
@@ -294,7 +421,34 @@ VAR bound to the replacement."
        (%syntax "(:call-super) is allowed only inside a :block"))
      args)
     (:raise (%arity args 1 1 ":raise")
-     (list (%v-expr (first args) cx)))))
+     (list (%v-expr (first args) cx)))
+    ;; 0.2.0 (file header, NEW OPS)
+    (:set (%arity args 2 2 ":set")
+     (list (%need-string (first args) "a :set name")
+           (%v-expr (second args) cx)))
+    (:set-attr (%arity args 3 3 ":set-attr")
+     (list (%v-expr (first args) cx)
+           (%need-string (second args) "a :set-attr attribute name")
+           (%v-expr (third args) cx)))))
+
+(defun %v-call (what args cx)
+  "The arguments of :call and :call-expr: NAME (ARG...) &key caller
+caller-params. :caller-params only together with :caller."
+  (%arity args 2 nil what)
+  (destructuring-bind (name call-args &rest options) args
+    (%need-string name (format nil "a ~A name" what))
+    (%plist-check options '(:caller :caller-params) what)
+    (when (and (loop for (k nil) on options by #'cddr thereis (eq k :caller-params))
+               (not (loop for (k nil) on options by #'cddr thereis (eq k :caller))))
+      (%syntax "~A: :caller-params needs a :caller" what))
+    (unless (%proper-list-p call-args)
+      (%syntax "~A arguments must be a list, got ~S" what call-args))
+    (list* name (%v-call-args call-args cx)
+           (loop for (k v) on options by #'cddr
+                 collect k
+                 collect (ecase k
+                           (:caller (%v-ops v cx))
+                           (:caller-params (%v-params v ":caller-params" cx)))))))
 
 (defun %v-attrs (attrs cx)
   (%validating (attrs attrs)
@@ -420,7 +574,14 @@ VAR bound to the replacement."
        (%need-string (second args) "a :method name")
        (%v-entry cx "method" :method (second args) form)
        (list* (%v-expr (first args) cx) (second args) (%v-call-args (cddr args) cx)))
-      (:lisp (%arity args 1 1 ":lisp") args))))
+      (:lisp (%arity args 1 1 ":lisp") args)
+      ;; 0.2.0 (file header, NEW EXPRESSION FORMS)
+      (:capture (%v-ops args (%vcx-with cx :in-for nil)))
+      (:call-expr (%v-call ":call-expr" args cx))
+      (:recurse (%arity args 1 1 ":recurse")
+       (unless (vcx-recursive cx)
+         (%syntax "(:recurse …) is allowed only inside a :recursive :for (no macro between)"))
+       (exprs args)))))
 
 (defun %v-params (params what cx)
   (unless (%proper-list-p params)
@@ -438,7 +599,7 @@ VAR bound to the replacement."
       (%syntax "a macro is (NAME (PARAM...) . BODY), got ~S" m))
     (destructuring-bind (name params &rest body) m
       (%need-string name "a macro name")
-      (let ((mcx (%vcx-with cx :in-for nil :in-block nil)))
+      (let ((mcx (%vcx-with cx :in-for nil :in-block nil :recursive nil)))
         (list* name (%v-params params "macro parameters" mcx) (%v-ops body mcx))))))
 
 (defun %v-template (ir cx)
@@ -497,14 +658,36 @@ Return the IR. Signals TEMPLATE-FORBIDDEN-ERROR with the source position."
 
 (defun %map-ops (fn ir)
   "Call FN on every op of IR (a :template form or a list of ops): body,
-macros, :if / :for branches, :let / :block / :element bodies, :caller."
+macros, :if / :for branches, :let / :block / :element bodies, :caller, and
+0.2.0 the bodies of :capture forms and the :caller of :call-expr forms
+inside expressions."
   (labels ((ops (list)
              (when (%proper-list-p list)
                (dolist (op list) (one op))))
+           (expr (x)
+             ;; Ops nested in expressions; (:lisp …) holds Lisp, not IR.
+             (when (and (consp x) (%proper-list-p x))
+               (case (car x)
+                 (:lisp nil)
+                 (:capture (ops (rest (%strip-at x))))
+                 (:call-expr
+                  (let ((core (%strip-at x)))
+                    (mapc #'expr (third core))
+                    (when (and (%proper-list-p (cdddr core)) (evenp (length (cdddr core))))
+                      (ops (getf (cdddr core) :caller)))))
+                 (t (mapc #'expr x)))))
            (one (op)
              (when (and (consp op) (keywordp (car op)) (%proper-list-p op))
                (let ((core (%strip-at op)))
                  (funcall fn core)
+                 ;; The expression parts (bodies are walked below).
+                 (case (car core)
+                   (:element (expr (third core)))
+                   ((:for :let) (expr (second core)))
+                   (:if (expr (second core)))
+                   (:call (expr (third core)))
+                   (:block nil)
+                   (t (expr (rest core))))
                  (case (car core)
                    (:element (ops (cdddr core)))
                    (:if (ops (third core)) (ops (fourth core)))

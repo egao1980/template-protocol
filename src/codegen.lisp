@@ -17,6 +17,12 @@
 ;;; The limit counters (environment.lisp) live in the generated code and are
 ;;; read from the RENDER-CONTEXT. (:lisp FORM) is spliced in as code.
 ;;;
+;;; 0.2.0: names resolve statically (ir.lisp header, COMPILE MODE RESOLVES
+;;; NAMES STATICALLY): template-bound names are lexical variables of the
+;;; generated code, interpreted IR uses a chain of frames with the same
+;;; rules. (:lisp FORM) sees no generated variable in either mode; it reads
+;;; template variables with TEMPLATE-VARIABLE.
+;;;
 ;;; *TEMPLATE-COMPILE-MODE*: :compile (COMPILE the form), :interpret (walk
 ;;; the IR with the same runtime functions and limits), :auto (default:
 ;;; :interpret on ECL, else :compile). Both give the same output and the
@@ -25,18 +31,7 @@
 (defvar *template-compile-mode* :auto
   ":compile, :interpret or :auto. Read by COMPILE-TEMPLATE.")
 
-;;; ---- Shared runtime: scopes, limits, loops, macros (both modes) ----
-
-(defmacro with-scope ((ctx) &body body)
-  "Run BODY; afterwards the bindings of CTX are what they were before."
-  (let ((c (gensym "CTX")) (old (gensym "OLD")))
-    `(let* ((,c ,ctx) (,old (render-context-bindings ,c)))
-       (unwind-protect (progn ,@body)
-         (setf (render-context-bindings ,c) ,old)))))
-
-(defun %bind (ctx name value)
-  (push (cons name value) (render-context-bindings ctx))
-  value)
+;;; ---- Shared runtime: limits, loops, macros, captures (both modes) ----
 
 (defun %limit (ctx key n)
   "Signal TEMPLATE-LIMIT-EXCEEDED when the count N is over CTX's limit KEY.
@@ -62,83 +57,70 @@ CONTINUE lifts that limit for the rest of this render."
   (when (getf (render-context-limits ctx) :output-size)
     (%count ctx :output-size (length (template-string value)))))
 
-(defun %bind-targets (targets item bindings)
-  "BINDINGS with the :for TARGETS bound to ITEM (a list of targets unpacks)."
-  (if (stringp targets)
-      (acons targets item bindings)
-      (let ((b bindings))
-        (loop for target in targets
-              for i from 0
-              do (setf b (acons target (values (template-get item i)) b)))
-        b)))
-
-(defun %run-for (ctx iterable targets filter body)
-  "The :for loop of both modes. FILTER: NIL or a thunk evaluated with the
-targets bound; BODY: a thunk. Returns true when BODY ran at least once.
-Bindings never leak."
-  (let ((outer (render-context-bindings ctx))
+(defun %run-for (ctx iterable depth filter body)
+  "The :for loop of both modes, one level of it. FILTER: NIL or a function
+of the item; BODY: a function (item loop). Scopes are the caller's work
+(generated code binds lexically, the interpreter pushes frames). Returns
+true when BODY ran at least once."
+  (let ((items (%iteration-vector iterable))
         (ran nil))
-    (unwind-protect
-         (let ((items (%iteration-vector iterable)))
-           (when filter
-             (setf items (remove-if-not
-                          (lambda (item)
-                            (setf (render-context-bindings ctx)
-                                  (%bind-targets targets item outer))
-                            (template-truthy-p (funcall filter)))
-                          items)))
-           (template-iterate items
-                             (lambda (item loop)
-                               (%count ctx :loop-iterations)
-                               (setf ran t
-                                     (render-context-bindings ctx)
-                                     (acons "loop" loop (%bind-targets targets item outer)))
-                               (funcall body))))
-      (setf (render-context-bindings ctx) outer))
-    ran))
+    (when filter
+      (setf items (remove-if-not (lambda (item) (template-truthy-p (funcall filter item)))
+                                 items)))
+    (dotimes (i (length items) ran)
+      (%count ctx :loop-iterations)
+      (setf ran t)
+      (funcall body (svref items i) (%make-loop items i depth)))))
 
-(defun %invoke-macro (ctx params positional keywords caller body)
-  "Call a macro. PARAMS: ((name . default-thunk-or-NIL)…); POSITIONAL: the
-values; KEYWORDS: ((name . value)…); CALLER: NIL or a thunk; BODY: a thunk.
-The macro sees only its parameters (and the context data); :recursion counts
-the call depth."
-  (let ((counters (render-context-counters ctx))
-        (site (render-context-bindings ctx))
-        (site-caller (render-context-caller ctx)))
+(defun %target-value (item index)
+  "Target INDEX of a :for with a list of targets: ITEM unpacked."
+  (values (template-get item index)))
+
+(defun %with-recursion (ctx thunk)
+  "Call THUNK one level deeper: :call, :call-expr and :recurse count
+together against the :recursion limit."
+  (let ((counters (render-context-counters ctx)))
     (incf (gethash :recursion counters 0))
     (unwind-protect
-         (progn
-           (%limit ctx :recursion (gethash :recursion counters))
-           (setf (render-context-bindings ctx) '()
-                 (render-context-caller ctx) (and caller (list caller site site-caller)))
-           (loop for (name . default) in params
-                 for i from 0
-                 do (%bind ctx name
-                           (let ((kw (assoc name keywords :test #'string=)))
-                             (cond ((< i (length positional)) (nth i positional))
-                                   (kw (cdr kw))
-                                   (default (funcall default))
-                                   (t (%undefined-value name))))))
-           (funcall body))
-      (decf (gethash :recursion counters))
-      (setf (render-context-bindings ctx) site
-            (render-context-caller ctx) site-caller))
-    nil))
+         (progn (%limit ctx :recursion (gethash :recursion counters))
+                (funcall thunk))
+      (decf (gethash :recursion counters)))))
 
-(defun %call-caller (ctx)
-  "(:call \"caller\" ()) inside a macro: render the caller's ops in the
-scope of the call site."
-  (let ((entry (render-context-caller ctx)))
-    (when entry
-      (destructuring-bind (thunk site outer) entry
-        (let ((here (render-context-bindings ctx)))
-          (unwind-protect
-               (progn (setf (render-context-bindings ctx) site
-                            (render-context-caller ctx) outer)
-                      (funcall thunk))
-            (setf (render-context-bindings ctx) here
-                  (render-context-caller ctx) entry)))))
-    nil))
+(defun %capture (emitter function)
+  "Call FUNCTION with the capture emitter of EMITTER (NIL: of a fresh
+TEXT-EMITTER); the capture result (emitter.lisp). Nothing reaches EMITTER."
+  (let ((capture (emitter-capture-emitter (or emitter (make-instance 'text-emitter)))))
+    (funcall function capture)
+    (emitter-capture-result capture)))
+
+(defun %recurse (ctx emitter function)
+  "(:recurse …): FUNCTION (capture-emitter) runs the loop one level deeper."
+  (%with-recursion ctx (lambda () (%capture emitter function))))
+
+(defun %argument (positional index keywords name default)
+  "Parameter INDEX, named NAME, of a macro or caller call: the positional
+argument, else the keyword one (KEYWORDS ((name . value)…)), else (FUNCALL
+DEFAULT), else undefined."
+  (let ((keyword (assoc name keywords :test #'string=)))
+    (cond ((< index (length positional)) (nth index positional))
+          (keyword (cdr keyword))
+          (default (funcall default))
+          (t (%undefined-value name)))))
+
+(defun %call-caller (caller emitter positional keywords)
+  "(:call \"caller\" …) inside a macro: CALLER (NIL: none) renders to EMITTER."
+  (when caller
+    (funcall caller emitter positional keywords))
+  nil)
+
+(defun %variable-reader (ctx names values)
+  "TEMPLATE-VARIABLE's reader inside generated code: NAMES are the visible
+template variables, VALUES theirs (the unset marker reads the data)."
+  (lambda (name)
+    (let ((i (position name names :test #'string=)))
+      (if i
+          (%resolve ctx (nth i values) name)
+          (template-lookup ctx name)))))
 
 (defun %template-parts (ir)
   "(values OPS MACROS) of IR (a :template form or a list of ops)."
@@ -148,25 +130,171 @@ scope of the call site."
                                  :key #'first :test #'string= :from-end t))
       (values ir '())))
 
+;;; ---- Static scope analysis (ir.lisp header, SCOPES) ----
+
+(defun %frame-set-names (ops)
+  "The names a (:set …) writes in the frame whose ops are OPS: into :if
+branches and :element bodies (not frames), never into nested frames or
+expressions."
+  (let ((names '()))
+    (labels ((walk (ops)
+               (dolist (op ops)
+                 (let ((core (%strip-at op)))
+                   (case (car core)
+                     (:set (pushnew (second core) names :test #'string=))
+                     (:if (walk (third core)) (walk (fourth core)))
+                     (:element (walk (cdddr core))))))))
+      (walk ops))
+    (nreverse names)))
+
+(defun %bound-names (ir)
+  "Every name IR binds somewhere (:set, :let, :for targets and \"loop\",
+macro and caller parameters), an EQUAL hash set."
+  (let ((names (make-hash-table :test 'equal)))
+    (labels ((add (name) (when (stringp name) (setf (gethash name names) t)))
+             (params (list)
+               (when (%proper-list-p list)
+                 (dolist (p list) (add (if (consp p) (first p) p)))))
+             (walk (x)
+               (when (and (consp x) (%proper-list-p x))
+                 (let ((core (%strip-at x)))
+                   (case (car core)
+                     (:lisp (return-from walk))
+                     (:set (add (second core)))
+                     (:let (when (%proper-list-p (second core))
+                             (dolist (b (second core)) (when (consp b) (add (first b))))))
+                     (:for (let ((spec (second core)))
+                             (when (consp spec)
+                               (add "loop")
+                               (if (stringp (first spec))
+                                   (add (first spec))
+                                   (params (first spec))))))
+                     ((:call :call-expr)
+                      (let ((options (cdddr core)))
+                        (when (and (%proper-list-p options) (evenp (length options)))
+                          (params (getf options :caller-params)))))))
+                 (mapc #'walk x))))
+      (multiple-value-bind (ops macros) (%template-parts ir)
+        (dolist (m macros)
+          (params (second m))
+          (walk (cddr m)))
+        (walk ops)))
+    names))
+
 ;;; ---- The code generator ----
+;;;
+;;; Every name the template binds is one uninterned symbol (%SYM), one LET*
+;;; per frame. A frame binds its own names (targets, "loop", :let
+;;; bindings, parameters), then the names its ops :set, each starting from
+;;; the visible outer variable or the unset marker %UNSET (read through
+;;; %RESOLVE: the render data). CL's lexical scoping then gives shadowing,
+;;; the macros' view of the top-level frame (their LABELS sit inside the
+;;; top LET*), caller bodies closing over their call site, and recursive
+;;; levels starting from the bindings at the :for (a LABELS at the :for).
 
 (defstruct (gcx (:copier %copy-gcx))
   (proto nil)          ; the emitter class prototype, or NIL (GF calls)
   (macros '())         ; ((name . labels-function-name)…)
-  (brk nil) (cont nil)) ; block names of the innermost :for
+  (brk nil) (cont nil) ; block names of the innermost :for
+  (ctx nil)            ; the variable of the RENDER-CONTEXT
+  (emitter nil)        ; the variable of the active emitter
+  (syms nil)           ; name → uninterned symbol, one per template
+  (bound-names nil)    ; %BOUND-NAMES of the template
+  (visible '())        ; names lexically bound here
+  (definite '())       ; those of them that surely hold a value
+  (caller nil)         ; the enclosing macro's caller variable, or NIL
+  (rec nil))           ; (function . depth-variable) of the recursive :for
 
-(defun %gcx-loop (g brk cont)
+(defun %gcx-copy (g &key (proto nil proto-p) (brk nil brk-p) (cont nil cont-p)
+                         (emitter nil emitter-p) (caller nil caller-p) (rec nil rec-p))
   (let ((new (%copy-gcx g)))
-    (setf (gcx-brk new) brk (gcx-cont new) cont)
+    (when proto-p (setf (gcx-proto new) proto))
+    (when brk-p (setf (gcx-brk new) brk))
+    (when cont-p (setf (gcx-cont new) cont))
+    (when emitter-p (setf (gcx-emitter new) emitter))
+    (when caller-p (setf (gcx-caller new) caller))
+    (when rec-p (setf (gcx-rec new) rec))
     new))
+
+(defun %sym (g name)
+  "The variable of the template name NAME (never interned)."
+  (or (gethash name (gcx-syms g))
+      (setf (gethash name (gcx-syms g)) (make-symbol name))))
+
+(defun %gcx-bind (g name definite)
+  "G with NAME visible; DEFINITE: it surely holds a value."
+  (let ((new (%copy-gcx g)))
+    (setf (gcx-visible new) (adjoin name (gcx-visible g) :test #'string=)
+          (gcx-definite new) (if definite
+                                 (adjoin name (gcx-definite g) :test #'string=)
+                                 (remove name (gcx-definite g) :test #'string=)))
+    new))
+
+(defun %gen-scope (bindings set-names body g)
+  "LET* of one frame. BINDINGS: ((name generator definite)…), GENERATOR a
+function of the gcx (the earlier bindings visible) giving the init form;
+then SET-NAMES not among them, from the outer variable or the unset marker.
+BODY: a function of the extended gcx giving the body forms."
+  (let ((clauses '()) (vars '()))
+    (loop for (name generator definite) in bindings
+          do (push `(,(%sym g name) ,(funcall generator g)) clauses)
+             (push (%sym g name) vars)
+             (setf g (%gcx-bind g name definite)))
+    (dolist (name set-names)
+      (unless (member name bindings :key #'first :test #'string=)
+        (let ((outer (member name (gcx-visible g) :test #'string=)))
+          (push `(,(%sym g name) ,(if outer (%sym g name) ''%unset)) clauses)
+          (push (%sym g name) vars)
+          (setf g (%gcx-bind g name (and outer
+                                         (member name (gcx-definite g) :test #'string=)
+                                         t))))))
+    `(let* ,(reverse clauses)
+       (declare (ignorable ,@vars))
+       ,@(funcall body g))))
+
+(defun %gen-frame (bindings ops g)
+  "A frame whose body is OPS (see %GEN-SCOPE); its value is NIL."
+  (%gen-scope bindings (%frame-set-names ops)
+              (lambda (g) (append (%gen-ops ops g) (list nil)))
+              g))
+
+(defun %param-bindings (params positional keywords)
+  "%GEN-SCOPE bindings of macro or caller PARAMS from the variables
+POSITIONAL and KEYWORDS; a default sees the earlier parameters."
+  (loop for p in params
+        for i from 0
+        collect (let ((name (if (stringp p) p (first p)))
+                      (default (and (consp p) (second p)))
+                      (index i))
+                  (list name
+                        (lambda (g)
+                          `(%argument ,positional ,index ,keywords ',name
+                                      ,(and default `(lambda () ,(%gen-expr default g)))))
+                        t))))
+
+(defun %for-bindings (targets item loop)
+  "%GEN-SCOPE bindings of one :for iteration: the targets (a list unpacks
+ITEM) and, when LOOP is a variable, \"loop\"."
+  (append (if (stringp targets)
+              (list (list targets (constantly item) t))
+              (loop for target in targets
+                    for i from 0
+                    collect (list target
+                                  (let ((index i))
+                                    (lambda (g)
+                                      (declare (ignore g))
+                                      `(%target-value ,item ,index)))
+                                  t)))
+          (and loop (list (list "loop" (constantly loop) t)))))
 
 (defun %event (g event args)
   "The code of one emitter event: the class's inline code, else a GF call."
-  (or (and (gcx-proto g) (emitter-inline-code (gcx-proto g) event 'emitter args))
-      `(,(ecase event
-           (:text 'emit-text) (:value 'emit-value)
-           (:begin-element 'begin-element) (:end-element 'end-element))
-        emitter ,@args)))
+  (let ((emitter (gcx-emitter g)))
+    (or (and (gcx-proto g) (emitter-inline-code (gcx-proto g) event emitter args))
+        `(,(ecase event
+             (:text 'emit-text) (:value 'emit-value)
+             (:begin-element 'begin-element) (:end-element 'end-element))
+          ,emitter ,@args))))
 
 (defun %at-position (pos code)
   (if pos `(let ((*template-position* ',pos)) ,code) code))
@@ -179,75 +307,117 @@ scope of the call site."
     (%at-position pos (%gen-op-1 core g))))
 
 (defun %gen-op-1 (core g)
-  (destructuring-bind (head &rest a) core
-    (ecase head
-      (:text `(progn (%note-text ctx ,(length (first a)))
-                     ,(%event g :text (list (first a)))))
-      (:value (let ((v (gensym "V")))
-                `(let ((,v ,(%gen-expr (first a) g)))
-                   (%note-value ctx ,v)
-                   ,(%event g :value (list v (getf (rest a) :as :text))))))
-      (:element (destructuring-bind (tag attrs &rest body) a
-                  (let ((attrs-var (gensym "ATTRS")))
-                    `(let ((,attrs-var ,(%gen-attrs attrs g)))
-                       ,(%event g :begin-element (list `',tag attrs-var))
-                       ,@(%gen-ops body g)
-                       ,(%event g :end-element (list `',tag))))))
-      (:if `(if (template-truthy-p ,(%gen-expr (first a) g))
-                (progn ,@(%gen-ops (second a) g) nil)
-                (progn ,@(%gen-ops (third a) g) nil)))
-      (:for (%gen-for a g))
-      (:break `(return-from ,(gcx-brk g) nil))
-      (:continue `(return-from ,(gcx-cont g) nil))
-      (:let `(with-scope (ctx)
-               ,@(loop for (name e) in (first a)
-                       collect `(%bind ctx ,name ,(%gen-expr e g)))
-               ,@(%gen-ops (rest a) g)
-               nil))
-      (:call (%gen-call a g))
-      (:block `(progn ,@(%gen-ops (rest a) g) nil))
-      (:call-super nil)
-      (:raise `(%raise ,(%gen-expr (first a) g))))))
+  (let ((ctx (gcx-ctx g)))
+    (destructuring-bind (head &rest a) core
+      (ecase head
+        (:text `(progn (%note-text ,ctx ,(length (first a)))
+                       ,(%event g :text (list (first a)))))
+        (:value (let ((v (gensym "V")))
+                  `(let ((,v ,(%gen-expr (first a) g)))
+                     (%note-value ,ctx ,v)
+                     ,(%event g :value (list v (getf (rest a) :as :text))))))
+        (:element (destructuring-bind (tag attrs &rest body) a
+                    (let ((attrs-var (gensym "ATTRS")))
+                      `(let ((,attrs-var ,(%gen-attrs attrs g)))
+                         ,(%event g :begin-element (list `',tag attrs-var))
+                         ,@(%gen-ops body g)
+                         ,(%event g :end-element (list `',tag))))))
+        (:if `(if (template-truthy-p ,(%gen-expr (first a) g))
+                  (progn ,@(%gen-ops (second a) g) nil)
+                  (progn ,@(%gen-ops (third a) g) nil)))
+        (:for (%gen-for a g))
+        (:break `(return-from ,(gcx-brk g) nil))
+        (:continue `(return-from ,(gcx-cont g) nil))
+        (:let (%gen-frame (mapcar (lambda (b)
+                                    (let ((e (second b)))
+                                      (list (first b) (lambda (g) (%gen-expr e g)) t)))
+                                  (first a))
+                          (rest a) g))
+        (:call (%gen-call a g (gcx-emitter g)))
+        (:block (%gen-frame '() (rest a) g))
+        (:call-super nil)
+        (:raise `(%raise ,(%gen-expr (first a) g)))
+        ;; 0.2.0 (ir.lisp header: NEW OPS, SCOPES, COMPILE MODE)
+        (:set (unless (member (first a) (gcx-visible g) :test #'string=)
+                (error "template-protocol: :set ~S outside its frame (generator bug)"
+                       (first a)))
+         `(setq ,(%sym g (first a)) ,(%gen-expr (second a) g)))
+        (:set-attr `(template-set-attribute ,(%gen-expr (first a) g) ',(second a)
+                                            ,(%gen-expr (third a) g)))))))
 
 (defun %gen-for (a g)
   (destructuring-bind ((targets iter &key filter recursive) body &key else) a
-    (declare (ignore recursive))
-    (let* ((brk (gensym "BREAK"))
+    (let* ((ctx (gcx-ctx g))
+           (brk (gensym "BREAK"))
            (cont (gensym "CONTINUE"))
-           (inner (%gcx-loop g brk cont)))
-      `(block ,brk
-         (unless (%run-for ctx ,(%gen-expr iter g) ',targets
-                           ,(and filter `(lambda () ,(%gen-expr filter g)))
-                           (lambda () (block ,cont ,@(%gen-ops body inner)) nil))
-           ,@(%gen-ops else g))
-         nil))))
+           (item (gensym "ITEM"))
+           (lo (gensym "LOOP"))
+           (fn (gensym "FOR"))
+           (iterable (gensym "ITERABLE"))
+           (depth (gensym "DEPTH"))
+           (em (if recursive (gensym "EMITTER") (gcx-emitter g)))
+           ;; A recursive level may run into a capture emitter: GF events.
+           (level (if recursive
+                      (%gcx-copy g :emitter em :proto nil :rec (cons fn depth))
+                      g))
+           (inner (%gcx-copy level :brk brk :cont cont))
+           (run (lambda (iterable-form depth-form)
+                  `(block ,brk
+                     (unless (%run-for ,ctx ,iterable-form ,depth-form
+                                       ,(and filter
+                                             `(lambda (,item)
+                                                ,(%gen-scope (%for-bindings targets item nil) '()
+                                                             (lambda (g) (list (%gen-expr filter g)))
+                                                             level)))
+                                       (lambda (,item ,lo)
+                                         (block ,cont
+                                           ,(%gen-frame (%for-bindings targets item lo) body inner))
+                                         nil))
+                       ,(%gen-frame '() else level))
+                     nil))))
+      (if recursive
+          `(labels ((,fn (,iterable ,depth ,em)
+                      (declare (ignorable ,depth))
+                      ,(funcall run iterable depth)))
+             (,fn ,(%gen-expr iter g) 1 ,(gcx-emitter g)))
+          (funcall run (%gen-expr iter g) 1)))))
 
-(defun %gen-call (a g)
-  (destructuring-bind (name args &key caller) a
+(defun %gen-call (a g emitter)
+  "A macro call (:call, or the call inside :call-expr) rendering to the
+variable EMITTER."
+  (destructuring-bind (name args &key caller caller-params) a
     (let ((fn (cdr (assoc name (gcx-macros g) :test #'string=))))
-      (cond (fn
-             (multiple-value-bind (positional keywords) (%split-call-args args)
-               `(,fn (list ,@(mapcar (lambda (e) (%gen-expr e g)) positional))
-                     (list ,@(loop for (n e) in keywords
-                                   collect `(cons ,n ,(%gen-expr e g))))
-                     ,(and caller `(lambda () ,@(%gen-ops caller g) nil)))))
-            ((string= name "caller") `(%call-caller ctx))
-            (t `(%no-macro ,name))))))
+      (multiple-value-bind (positional keywords) (%split-call-args args)
+        (let ((pos `(list ,@(mapcar (lambda (e) (%gen-expr e g)) positional)))
+              (kws `(list ,@(loop for (n e) in keywords
+                                  collect `(cons ',n ,(%gen-expr e g))))))
+          (cond (fn `(,fn ,emitter ,pos ,kws
+                          ,(and caller (%gen-caller caller caller-params g))))
+                ((string= name "caller") `(%call-caller ,(gcx-caller g) ,emitter ,pos ,kws))
+                (t `(%no-macro ,name))))))))
+
+(defun %gen-caller (ops params g)
+  "The caller function (emitter positional keywords): a frame at the call
+site (it closes over the site's variables)."
+  (let ((e (gensym "EMITTER")) (pos (gensym "POSITIONAL")) (kws (gensym "KEYWORDS")))
+    `(lambda (,e ,pos ,kws)
+       (declare (ignorable ,e ,pos ,kws))
+       ,(%gen-frame (%param-bindings params pos kws) ops (%gcx-copy g :emitter e :proto nil)))))
 
 (defun %gen-macro (m g)
+  "A LABELS clause (emitter positional keywords caller) for the macro M. G
+sees the top-level frame only."
   (destructuring-bind (name params &rest body) m
-    (let ((args (gensym "ARGS")) (keywords (gensym "KEYWORDS")) (caller (gensym "CALLER"))
-          (inner (%gcx-loop g nil nil)))
-      `(,(cdr (assoc name (gcx-macros g) :test #'string=)) (,args ,keywords ,caller)
-        (%invoke-macro ctx
-                       (list ,@(mapcar (lambda (p)
-                                         (if (stringp p)
-                                             `(cons ,p nil)
-                                             `(cons ,(first p)
-                                                    (lambda () ,(%gen-expr (second p) inner)))))
-                                       params))
-                       ,args ,keywords ,caller
-                       (lambda () ,@(%gen-ops body inner) nil))))))
+    (let ((e (gensym "EMITTER")) (pos (gensym "POSITIONAL")) (kws (gensym "KEYWORDS"))
+          (caller (gensym "CALLER")))
+      `(,(cdr (assoc name (gcx-macros g) :test #'string=)) (,e ,pos ,kws ,caller)
+        (declare (ignorable ,e ,pos ,kws ,caller))
+        (%with-recursion ,(gcx-ctx g)
+                         (lambda ()
+                           ,(%gen-frame (%param-bindings params pos kws) body
+                                        (%gcx-copy g :emitter e :caller caller :proto nil
+                                                     :brk nil :cont nil :rec nil))))
+        nil))))
 
 (defun %gen-attrs (attrs g)
   (let ((acc (gensym "ACC")))
@@ -306,50 +476,101 @@ scope of the call site."
     (values (mapcar (lambda (e) (%gen-expr e g)) positional)
             (loop for (n e) in keywords collect n collect (%gen-expr e g)))))
 
+(defun %gen-var (name g)
+  "(:var NAME): its variable; a name the template never binds is a
+render-data lookup (the name of a bound one only under QUOTE)."
+  (let ((ctx (gcx-ctx g)))
+    (cond ((member name (gcx-visible g) :test #'string=)
+           (if (member name (gcx-definite g) :test #'string=)
+               (%sym g name)
+               `(%resolve ,ctx ,(%sym g name) ',name)))
+          ((gethash name (gcx-bound-names g)) `(template-lookup ,ctx ',name))
+          (t `(template-lookup ,ctx ,name)))))
+
 (defun %gen-form (core g)
-  (flet ((ge (e) (%gen-expr e g)))
-    (destructuring-bind (head &rest a) core
-      (ecase head
-        (:var `(template-lookup ctx ,(first a)))
-        (:get `(%get ctx ,(ge (first a)) ,(ge (second a))))
-        (:slice `(%guarded-call #'%slice ,@(mapcar #'ge a)))
-        (:op `(%guarded-call #',(%operator-function (first a))
-                             ,(ge (second a)) ,(ge (third a))))
-        (:neg `(%guarded-call #'%op-neg ,(ge (first a))))
-        (:not `(not (template-truthy-p ,(ge (first a)))))
-        (:and (if a (%gen-chain (mapcar #'ge a) nil) t))
-        (:or (if a (%gen-chain (mapcar #'ge a) t) nil))
-        (:cond `(if (template-truthy-p ,(ge (first a))) ,(ge (second a)) ,(ge (third a))))
-        ((:filter :test)
-         (let ((x (ge (second a))))
-           (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
-             `(%call-entry ,head ,(first a) (list ,x ,@positional) (list ,@keywords)))))
-        (:global
-         (multiple-value-bind (positional keywords) (%gen-call-args (rest a) g)
-           `(%call-entry :global ,(first a) (list ,@positional) (list ,@keywords))))
-        (:method
-         (let ((object (ge (first a))))
-           (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
-             `(%call-entry :method ,(second a) (list ,object ,@positional)
-                           (list ,@keywords)))))
-        (:list `(vector ,@(mapcar #'ge a)))
-        (:dict `(%make-dict (list ,@(loop for (k v) in a collect (ge k) collect (ge v)))))
-        (:lisp (first a))))))
+  (let ((ctx (gcx-ctx g)))
+    (flet ((ge (e) (%gen-expr e g)))
+      (destructuring-bind (head &rest a) core
+        (ecase head
+          (:var (%gen-var (first a) g))
+          (:get `(%get ,ctx ,(ge (first a)) ,(ge (second a))))
+          (:slice `(%guarded-call #'%slice ,@(mapcar #'ge a)))
+          (:op `(%guarded-call #',(%operator-function (first a))
+                               ,(ge (second a)) ,(ge (third a))))
+          (:neg `(%guarded-call #'%op-neg ,(ge (first a))))
+          (:not `(not (template-truthy-p ,(ge (first a)))))
+          (:and (if a (%gen-chain (mapcar #'ge a) nil) t))
+          (:or (if a (%gen-chain (mapcar #'ge a) t) nil))
+          (:cond `(if (template-truthy-p ,(ge (first a))) ,(ge (second a)) ,(ge (third a))))
+          ((:filter :test)
+           (let ((x (ge (second a))))
+             (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
+               `(%call-entry ,head ,(first a) (list ,x ,@positional) (list ,@keywords)))))
+          (:global
+           (multiple-value-bind (positional keywords) (%gen-call-args (rest a) g)
+             `(%call-entry :global ,(first a) (list ,@positional) (list ,@keywords))))
+          (:method
+           (let ((object (ge (first a))))
+             (multiple-value-bind (positional keywords) (%gen-call-args (cddr a) g)
+               `(%call-entry :method ,(second a) (list ,object ,@positional)
+                             (list ,@keywords)))))
+          (:list `(vector ,@(mapcar #'ge a)))
+          (:dict `(%make-dict (list ,@(loop for (k v) in a collect (ge k) collect (ge v)))))
+          ;; FORM sees only uninterned generated variables, so none of them;
+          ;; TEMPLATE-VARIABLE reads the visible template variables.
+          (:lisp `(let ((*template-variable-reader*
+                          (%variable-reader ,ctx ',(gcx-visible g)
+                                            (list ,@(mapcar (lambda (n) (%sym g n))
+                                                            (gcx-visible g))))))
+                    ,(first a)))
+          ;; 0.2.0 (ir.lisp header: NEW EXPRESSION FORMS)
+          (:capture (let ((ce (gensym "CAPTURE")))
+                      `(%capture ,(gcx-emitter g)
+                                 (lambda (,ce) (declare (ignorable ,ce))
+                                   ,(%gen-frame '() a (%gcx-copy g :emitter ce :proto nil
+                                                                   :brk nil :cont nil))))))
+          (:call-expr (if (or (assoc (first a) (gcx-macros g) :test #'string=)
+                              (string= (first a) "caller"))
+                          (let ((ce (gensym "CAPTURE")))
+                            `(%capture ,(gcx-emitter g)
+                                       (lambda (,ce) ,(%gen-call a g ce))))
+                          `(%no-macro ,(first a))))
+          (:recurse (let ((v (gensym "ITERABLE")) (ce (gensym "CAPTURE"))
+                          (rec (gcx-rec g)))
+                      `(let ((,v ,(ge (first a))))
+                         (%recurse ,ctx ,(gcx-emitter g)
+                                   (lambda (,ce) (,(car rec) ,v (1+ ,(cdr rec)) ,ce)))))))))))
 
 (defun generate-code (ir emitter-class)
-  "The form (lambda (ctx emitter) …) that renders IR (file header)."
+  "The form (lambda (ctx emitter) …) that renders IR (file header). Its
+parameters, like every variable in it, are uninterned symbols."
   (let ((class (and emitter-class (%check-emitter ir emitter-class))))
     (multiple-value-bind (ops macros) (%template-parts ir)
-      (let* ((fns (mapcar (lambda (m) (cons (first m) (gensym "MACRO"))) macros))
-             (g (make-gcx :proto (and class (%prototype class)) :macros fns)))
-        `(lambda (ctx emitter)
-           (declare (ignorable ctx emitter))
-           (labels ,(mapcar (lambda (m) (%gen-macro m g)) macros)
-             (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
-             ,@(%gen-ops ops g)
-             nil))))))
+      (let* ((ctx (make-symbol "CTX"))
+             (emitter (make-symbol "EMITTER"))
+             (fns (mapcar (lambda (m) (cons (first m) (gensym "MACRO"))) macros))
+             (g (make-gcx :proto (and class (%prototype class)) :macros fns
+                          :ctx ctx :emitter emitter
+                          :syms (make-hash-table :test 'equal)
+                          :bound-names (%bound-names ir)))
+             (top (%frame-set-names ops))
+             (top-g (reduce (lambda (g name) (%gcx-bind g name nil)) top :initial-value g))
+             (top-vars (mapcar (lambda (name) (%sym g name)) top)))
+        `(lambda (,ctx ,emitter)
+           (declare (ignorable ,ctx ,emitter))
+           (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
+             (declare (ignorable ,@top-vars))
+             (labels ,(mapcar (lambda (m) (%gen-macro m top-g)) macros)
+               (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
+               ,@(%gen-ops ops top-g)
+               nil)))))))
 
 ;;; ---- The interpreter: walks the IR with the same runtime ----
+;;;
+;;; Frames (data.lisp) on the same contours as the generated LET*s: the
+;;; template body's frame is the parent of every macro frame, a caller's
+;;; frame has its call site's frame as parent, each level of a recursive
+;;; :for starts from the frame at the :for.
 
 (defvar *interpreter-macros* '()
   "The macros of the template the interpreter is running: ((name params . body)…).")
@@ -358,8 +579,13 @@ scope of the call site."
   "A (lambda (ctx emitter)) that interprets the validated IR."
   (multiple-value-bind (ops macros) (%template-parts ir)
     (lambda (ctx emitter)
-      (let ((*interpreter-macros* macros))
-        (%run-ops ops ctx emitter nil))
+      (let ((*interpreter-macros* macros)
+            (top (%make-frame nil)))
+        (%with-context-slots (ctx (render-context-frame top)
+                                  (render-context-top-frame top)
+                                  (render-context-caller nil)
+                                  (render-context-recurse nil))
+          (%run-ops ops ctx emitter nil)))
       nil)))
 
 (defun %run-ops (ops ctx emitter loop)
@@ -371,9 +597,14 @@ scope of the call site."
         (let ((*template-position* pos)) (%run-op-1 core ctx emitter loop))
         (%run-op-1 core ctx emitter loop))))
 
+(defun %run-frame (ops ctx emitter loop)
+  "OPS in a new frame inside the current one."
+  (%in-frame (ctx (%make-frame (render-context-frame ctx)))
+    (%run-ops ops ctx emitter loop)))
+
 (defun %run-op-1 (core ctx emitter loop)
   "LOOP: NIL or (break-thunk . continue-thunk) of the innermost :for."
-  (flet ((ev (e) (%eval-expr e ctx)))
+  (flet ((ev (e) (%eval-expr e ctx emitter)))
     (destructuring-bind (head &rest a) core
       (ecase head
         (:text (%note-text ctx (length (first a)))
@@ -382,51 +613,120 @@ scope of the call site."
                   (%note-value ctx v)
                   (emit-value emitter v (getf (rest a) :as :text))))
         (:element (destructuring-bind (tag attrs &rest body) a
-                    (begin-element emitter tag (%run-attrs attrs ctx))
+                    (begin-element emitter tag (%run-attrs attrs ctx emitter))
                     (%run-ops body ctx emitter loop)
                     (end-element emitter tag)))
         (:if (%run-ops (if (template-truthy-p (ev (first a))) (second a) (third a))
                        ctx emitter loop))
-        (:for (destructuring-bind ((targets iter &key filter recursive) body &key else) a
-                (declare (ignore recursive))
-                (block brk
-                  (unless (%run-for ctx (ev iter) targets
-                                    (and filter (lambda () (ev filter)))
-                                    (lambda ()
-                                      (block cont
-                                        (%run-ops body ctx emitter
-                                                  (cons (lambda () (return-from brk nil))
-                                                        (lambda () (return-from cont nil)))))))
-                    (%run-ops else ctx emitter loop)))))
+        (:for (%interpret-for a ctx emitter loop))
         (:break (funcall (car loop)))
         (:continue (funcall (cdr loop)))
-        (:let (with-scope (ctx)
-                (loop for (name e) in (first a) do (%bind ctx name (ev e)))
+        (:let (%in-frame (ctx (%make-frame (render-context-frame ctx)))
+                (loop for (name e) in (first a)
+                      do (%frame-set (render-context-frame ctx) name (ev e)))
                 (%run-ops (rest a) ctx emitter loop)))
-        (:call (destructuring-bind (name args &key caller) a
-                 (let ((def (assoc name *interpreter-macros* :test #'string=)))
-                   (cond (def
-                          (multiple-value-bind (positional keywords) (%split-call-args args)
-                            (%invoke-macro
-                             ctx
-                             (mapcar (lambda (p)
-                                       (if (stringp p)
-                                           (cons p nil)
-                                           (let ((e (second p)))
-                                             (cons (first p) (lambda () (ev e))))))
-                                     (second def))
-                             (mapcar #'ev positional)
-                             (loop for (n e) in keywords collect (cons n (ev e)))
-                             (and caller (lambda () (%run-ops caller ctx emitter loop)))
-                             (lambda () (%run-ops (cddr def) ctx emitter nil)))))
-                         ((string= name "caller") (%call-caller ctx))
-                         (t (%no-macro name))))))
-        (:block (%run-ops (rest a) ctx emitter loop))
+        (:call (%interpret-call a ctx emitter loop))
+        (:block (%run-frame (rest a) ctx emitter loop))
         (:call-super nil)
-        (:raise (%raise (ev (first a))))))
+        (:raise (%raise (ev (first a))))
+        ;; 0.2.0 (ir.lisp header)
+        (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
+        (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))))
     nil))
 
-(defun %run-attrs (attrs ctx)
+(defun %interpret-for (a ctx emitter loop)
+  (destructuring-bind ((targets iter &key filter recursive) body &key else) a
+    (let ((site (render-context-frame ctx)))
+      (labels ((frame (item lo)
+                 (let ((f (%make-frame site)))
+                   (if (stringp targets)
+                       (%frame-set f targets item)
+                       (loop for target in targets
+                             for i from 0
+                             do (%frame-set f target (%target-value item i))))
+                   (when lo (%frame-set f "loop" lo))
+                   f))
+               (run (iterable depth em)
+                 (%with-context-slots (ctx (render-context-recurse
+                                            (if recursive
+                                                (lambda (it ce) (run it (1+ depth) ce))
+                                                (render-context-recurse ctx))))
+                   (block brk
+                     (unless (%run-for
+                              ctx iterable depth
+                              (and filter
+                                   (lambda (item)
+                                     (%in-frame (ctx (frame item nil))
+                                       (%eval-expr filter ctx em))))
+                              (lambda (item lo)
+                                (block cont
+                                  (%in-frame (ctx (frame item lo))
+                                    (%run-ops body ctx em
+                                              (cons (lambda () (return-from brk nil))
+                                                    (lambda () (return-from cont nil))))))))
+                       (%in-frame (ctx (%make-frame site))
+                         (%run-ops else ctx em loop)))))))
+        (run (%eval-expr iter ctx emitter) 1 emitter)))))
+
+(defun %interpret-params (params positional keywords ctx emitter)
+  "Bind macro or caller PARAMS in the current frame; a default sees the
+earlier parameters."
+  (loop for p in params
+        for i from 0
+        do (let ((name (if (stringp p) p (first p)))
+                 (default (and (consp p) (second p))))
+             (%frame-set (render-context-frame ctx) name
+                         (%argument positional i keywords name
+                                    (and default
+                                         (lambda () (%eval-expr default ctx emitter))))))))
+
+(defun %interpret-caller (ops params ctx loop)
+  "The caller function (emitter positional keywords) of a call at the
+current point: a frame on the call site's chain."
+  (let ((site (render-context-frame ctx))
+        (site-caller (render-context-caller ctx))
+        (site-recurse (render-context-recurse ctx)))
+    (lambda (emitter positional keywords)
+      (%with-context-slots (ctx (render-context-frame (%make-frame site))
+                                (render-context-caller site-caller)
+                                (render-context-recurse site-recurse))
+        (%interpret-params params positional keywords ctx emitter)
+        (%run-ops ops ctx emitter loop)))))
+
+(defun %interpret-call (a ctx emitter loop)
+  "A macro call (:call, or the call inside :call-expr) rendering to EMITTER."
+  (destructuring-bind (name args &key caller caller-params) a
+    (let ((def (assoc name *interpreter-macros* :test #'string=)))
+      (if (or def (string= name "caller"))
+          (multiple-value-bind (positional keywords) (%split-call-args args)
+            (let ((positional (mapcar (lambda (e) (%eval-expr e ctx emitter)) positional))
+                  (keywords (loop for (n e) in keywords
+                                  collect (cons n (%eval-expr e ctx emitter)))))
+              (if def
+                  (let ((caller-fn (and caller
+                                        (%interpret-caller caller caller-params ctx loop))))
+                    (%with-recursion
+                     ctx
+                     (lambda ()
+                       (%with-context-slots
+                           (ctx (render-context-frame
+                                 (%make-frame (render-context-top-frame ctx)))
+                                (render-context-caller caller-fn)
+                                (render-context-recurse nil))
+                         (%interpret-params (second def) positional keywords ctx emitter)
+                         (%run-ops (cddr def) ctx emitter nil))))
+                    nil)
+                  (%call-caller (render-context-caller ctx) emitter positional keywords))))
+          (%no-macro name)))))
+
+(defun %interpret-call-expr (a ctx emitter)
+  "(:call-expr …) in the interpreter: the captured output of the call."
+  (if (or (assoc (first a) *interpreter-macros* :test #'string=)
+          (string= (first a) "caller"))
+      (%capture emitter (lambda (ce) (%interpret-call a ctx ce nil)))
+      (%no-macro (first a))))
+
+(defun %run-attrs (attrs ctx emitter)
   "The attribute alist of an :element (interpreter)."
   (let ((acc '()))
     (labels ((walk (list) (dolist (attr list) (one attr)))
@@ -434,14 +734,16 @@ scope of the call site."
                (multiple-value-bind (core pos) (%strip-at attr)
                  (let ((*template-position* (or pos *template-position*)))
                    (ecase (car core)
-                     (:attr (push (cons (second core) (%run-attr-value (third core) ctx)) acc))
-                     (:if (if (template-truthy-p (%eval-expr (second core) ctx))
+                     (:attr (push (cons (second core)
+                                        (%run-attr-value (third core) ctx emitter))
+                                  acc))
+                     (:if (if (template-truthy-p (%eval-expr (second core) ctx emitter))
                               (walk (third core))
                               (walk (fourth core)))))))))
       (walk attrs))
     (nreverse acc)))
 
-(defun %run-attr-value (value ctx)
+(defun %run-attr-value (value ctx emitter)
   (cond ((stringp value) value)
         ((%attr-parts-p value)
          (with-output-to-string (s)
@@ -449,5 +751,5 @@ scope of the call site."
              (let ((core (%strip-at part)))
                (ecase (car core)
                  (:text (write-string (second core) s))
-                 (:value (template-write-string (%eval-expr (second core) ctx) s)))))))
-        (t (template-string (%eval-expr value ctx)))))
+                 (:value (template-write-string (%eval-expr (second core) ctx emitter) s)))))))
+        (t (template-string (%eval-expr value ctx emitter)))))

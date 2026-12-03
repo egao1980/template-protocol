@@ -6,11 +6,13 @@
 ;;; for T1 (includes, inheritance, Jinja presets).
 ;;;
 ;;; PROFILE    a profile designator (profiles.lisp); default :untrusted
-;;; UNDEFINED  :lenient (default), :chainable or :strict
+;;; UNDEFINED  :lenient (default), :chainable, :strict or (0.2.0) :shallow
+;;;            (Jinja's default Undefined: data.lisp header)
 ;;; EMITTER    an emitter designator (FIND-EMITTER); default :text
 ;;; SYNTAX     a syntax keyword for string sources; default NIL
 ;;; LIMITS     a plist; keys :loop-iterations (total loop iterations in one
-;;;            render), :recursion (macro call depth), :include-depth,
+;;;            render), :recursion (depth of macro calls; 0.2.0: :call-expr
+;;;            and :recurse levels count too), :include-depth,
 ;;;            :output-size (characters passed to EMIT-TEXT / EMIT-VALUE);
 ;;;            a missing key or NIL means no limit. The :untrusted defaults
 ;;;            are an open question of the brief; T0 has none.
@@ -38,7 +40,7 @@
   "A TEMPLATE-ENVIRONMENT (see the file header)."
   (declare (ignore loader syntax profile emitter undefined filters tests methods
                    globals cache limits))
-  (check-type (getf args :undefined :lenient) (member :lenient :chainable :strict))
+  (check-type (getf args :undefined :lenient) (member :lenient :chainable :strict :shallow))
   (apply #'make-instance 'template-environment args))
 
 (defvar *template-environment* (make-template-environment)

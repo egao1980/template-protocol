@@ -1,4 +1,4 @@
 (in-package #:template-protocol)
 
-;;; The T0 contract stubs lived here. Every stub is implemented; the file
-;;; stays because it is a component of the system definition.
+;;; The 0.1.0 and 0.2.0 contract stubs are all implemented; this file stays
+;;; because the system definition lists it.
