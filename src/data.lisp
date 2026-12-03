@@ -302,8 +302,10 @@ set yet in its frame) reads NAME from the render data."
 
 (defun template-method (object name &rest args)
   "Call the registered method NAME for OBJECT (FIND-TEMPLATE-METHOD) with
-ARGS. No such method: TEMPLATE-RENDER-ERROR."
-  (%call-entry :method name (cons object args) '()))
+ARGS, resolved in the environment of the render in progress (else
+*TEMPLATE-ENVIRONMENT*), then globally. No such method: TEMPLATE-RENDER-ERROR."
+  (%call-entry (or *render-environment* *template-environment*)
+               :method name (cons object args) '()))
 
 (defun template-iterate (iterable function)
   "Call FUNCTION with (item loop) for each item of ITERABLE: elements of a

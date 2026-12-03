@@ -16,6 +16,13 @@
 ;;;            :output-size (characters passed to EMIT-TEXT / EMIT-VALUE);
 ;;;            a missing key or NIL means no limit. The :untrusted defaults
 ;;;            are an open question of the brief; T0 has none.
+;;; FILTERS, TESTS, GLOBALS, METHODS (0.2.1)
+;;;            this environment's own registries (registries.lisp: looked
+;;;            up before the global ones). Each is NIL or a list of entries,
+;;;            (NAME FUNCTION &key safe) for filters, tests and globals,
+;;;            (TYPE NAME FUNCTION &key safe) for methods, registered in
+;;;            order as by REGISTER-TEMPLATE-FILTER … :ENVIRONMENT. Add more
+;;;            later with the REGISTER-* functions.
 ;;; CACHE      true (default): COMPILE-TEMPLATE caches in this environment,
 ;;;            keyed by loader, name, syntax, profile, emitter class and the
 ;;;            source (EQUAL on IR, STRING= on text). NIL: no cache.
@@ -33,6 +40,20 @@
    (cache :initarg :cache :initform t :reader environment-cache-p)
    (cache-table :initform (make-hash-table :test 'equal) :reader environment-cache)
    (limits :initarg :limits :initform nil :reader environment-limits)))
+
+;;; The registry slots hold NIL or an EQUAL hash table in the format of the
+;;; global registries (registries.lisp); the initargs' entry lists are
+;;; registered into fresh tables.
+(defmethod initialize-instance :after ((env template-environment) &key)
+  (flet ((take (slot register)
+           (let ((entries (slot-value env slot)))
+             (setf (slot-value env slot) nil)
+             (dolist (entry entries)
+               (apply register (append entry (list :environment env)))))))
+    (take 'filters #'register-template-filter)
+    (take 'tests #'register-template-test)
+    (take 'globals #'register-template-global)
+    (take 'methods #'register-template-method)))
 
 (defun make-template-environment (&rest args &key loader syntax profile emitter
                                                   undefined filters tests methods

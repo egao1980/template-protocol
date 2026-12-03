@@ -210,15 +210,16 @@ existing one (FIND-SYMBOL in KEYWORD); none: an error (render error)."
         collect keyword
         collect value))
 
-(defun %call-entry (kind name args keyword-args)
-  "Call the registry entry NAME of KIND (:filter :test :global :method) with
-the positional ARGS (for :method the object first) and KEYWORD-ARGS (a flat
-list of name strings and values). Errors: TEMPLATE-RENDER-ERROR."
+(defun %call-entry (env kind name args keyword-args)
+  "Call the registry entry NAME of KIND (:filter :test :global :method),
+resolved in ENV's registries then the global ones, with the positional ARGS
+(for :method the object first) and KEYWORD-ARGS (a flat list of name strings
+and values). Errors: TEMPLATE-RENDER-ERROR."
   (let ((fn (ecase kind
-              (:filter (find-template-filter name))
-              (:test (find-template-test name))
-              (:global (find-template-global name))
-              (:method (find-template-method (first args) name)))))
+              (:filter (find-template-filter name env))
+              (:test (find-template-test name env))
+              (:global (find-template-global name env))
+              (:method (find-template-method (first args) name env)))))
     (if (null fn)
         (%render-error (make-condition 'simple-error
                                        :format-control "No template ~(~A~) ~S~@[ for ~S~]"
@@ -288,14 +289,17 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
         ((:filter :test)
          (let ((x (ev (second a))))
            (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx emitter)
-             (%call-entry head (first a) (cons x positional) keywords))))
+             (%call-entry (render-context-environment ctx) head (first a)
+                          (cons x positional) keywords))))
         (:global
          (multiple-value-bind (positional keywords) (%eval-call-args (rest a) ctx emitter)
-           (%call-entry :global (first a) positional keywords)))
+           (%call-entry (render-context-environment ctx) :global (first a)
+                        positional keywords)))
         (:method
          (let ((object (ev (first a))))
            (multiple-value-bind (positional keywords) (%eval-call-args (cddr a) ctx emitter)
-             (%call-entry :method (second a) (cons object positional) keywords))))
+             (%call-entry (render-context-environment ctx) :method (second a)
+                          (cons object positional) keywords))))
         (:list (coerce (mapcar #'ev a) 'simple-vector))
         (:dict (%make-dict (loop for (k v) in a collect (ev k) collect (ev v))))
         (:lisp (%eval-lisp (first a) ctx))
@@ -315,8 +319,9 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
 mapping, NIL, or a RENDER-CONTEXT), in ENV's undefined mode. This is the
 interpreter's expression evaluator; generated code computes the same values.
 Captures write to the capture emitter of a fresh TEXT-EMITTER."
-  (let ((x (%expression-validate expression (environment-profile env)))
+  (let ((x (%expression-validate expression (environment-profile env) env))
         (ctx (if (typep context 'render-context)
                  context
                  (make-render-context context :env env))))
-    (%eval-expr x ctx nil)))
+    (let ((*render-environment* (render-context-environment ctx)))
+      (%eval-expr x ctx nil))))

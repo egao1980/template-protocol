@@ -24,7 +24,9 @@
   (check-type name (and symbol (not null)))
   (let* ((*template-name* name)
          (*template-position* nil)
-         (ir (validate-template (parse-template :lisp body :name name) :profile :trusted))
+         (ir (validate-template (parse-template :lisp body :name name)
+                                 :profile :trusted
+                                 :environment *deftemplate-environment*))
          (class (%check-emitter ir emitter))
          (code (generate-code ir class)))
     `(progn
