@@ -1,7 +1,7 @@
 (defsystem "template-protocol"
   :version "0.2.4"
   :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
   ;; policy-protocol: policy trust profiles. The built-in profiles need no
