@@ -371,7 +371,10 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
   (flet ((ev (e) (%eval-expr e ctx emitter)))
     (destructuring-bind (head &rest a) core
       (ecase head
-        (:var (template-lookup ctx (first a)))
+        (:var (if (rest a)
+                  (multiple-value-bind (value found) (%lookup-found ctx (first a))
+                    (if found value (ev (third a))))
+                  (template-lookup ctx (first a))))
         (:get (%get ctx (ev (first a)) (ev (second a))))
         (:slice (%guarded-call #'%slice (ev (first a)) (ev (second a))
                                (ev (third a)) (ev (fourth a))))

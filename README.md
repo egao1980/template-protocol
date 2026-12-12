@@ -29,6 +29,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.3.0**: other templates at render time. Loaders (`make-string-loader`, `make-directory-loader`, `make-system-loader`, any `template-loader-source` method) and `get-template`. New IR: `(:include NAME &key ignore-missing blocks)` (name computed at render time, block overrides, the caller's variables visible), `(:indent PREFIX . BODY)` (a prefix on every output line), `(:render-source SOURCE &key syntax)` (compile and render a source in place), `(:data)` (the render data, which may now be any value). `(:block …)`, `(:call-super)` and the `:extends` header work through the same override layers. `find-syntax-by-extension`. Rules: the "0.3.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.4.0**: `(:var NAME :default EXPR)`: NAME's value when bound (frames or render data), else EXPR's, with no undefined handling in any `:undefined` mode (#17). `(template-value-string syntax value)`: the output of `(:value …)` goes through this GF with the rendering template's syntax object (NIL for IR without a header `:syntax`); the default is `template-string`, front ends specialise it on their syntax class (#18). Rules: the "0.4.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.
