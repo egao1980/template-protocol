@@ -37,13 +37,15 @@
 
 (defun %limit (ctx key n)
   "Signal TEMPLATE-LIMIT-EXCEEDED when the count N is over CTX's limit KEY.
-CONTINUE lifts that limit for the rest of this render."
-  (let ((limit (getf (render-context-limits ctx) key)))
-    (when (and limit (> n limit) (not (member key (render-context-lifted ctx))))
+CONTINUE lifts that limit for the rest of this render (0.6.0: in CTX's
+root, so a limit lifted in a module or include holds for the whole render)."
+  (let* ((root (%root ctx))
+         (limit (getf (render-context-limits root) key)))
+    (when (and limit (> n limit) (not (member key (render-context-lifted root))))
       (restart-case (%signal 'template-limit-exceeded :limit key :value limit)
         (continue ()
           :report "Lift this limit for the rest of this render."
-          (push key (render-context-lifted ctx))))))
+          (push key (render-context-lifted root))))))
   nil)
 
 (defun check-template-limit (key count)
@@ -58,18 +60,28 @@ when KEY is unlimited. Call it before building the value."
   nil)
 
 (defun %count (ctx key &optional (n 1))
-  "Add N to the counter KEY of CTX and check its limit (only when limited)."
-  (when (getf (render-context-limits ctx) key)
-    (%limit ctx key (incf (gethash key (render-context-counters ctx) 0) n)))
+  "Add N to the counter KEY of CTX's root and check its limit (only when
+limited)."
+  (let ((root (%root ctx)))
+    (when (getf (render-context-limits root) key)
+      (%limit root key (incf (gethash key (render-context-counters root) 0) n))))
   nil)
 
 (defun %note-text (ctx length)
   (%count ctx :output-size length))
 
 (defun %note-value (ctx value)
-  (when (getf (render-context-limits ctx) :output-size)
+  (when (getf (render-context-limits (%root ctx)) :output-size)
     (%count ctx :output-size
             (length (template-value-string *template-value-syntax* value)))))
+
+(defun %output-value (value)
+  "0.6.0: what (:value …) writes for VALUE: a module's captured output (the
+capture result: a safe value under an escaping emitter, so it is not
+escaped again), else VALUE."
+  (if (typep value 'template-module)
+      (%module-output value)
+      value))
 
 (defun %syntax-object (syntax)
   "0.4.0: the syntax object of a template's header SYNTAX (a keyword or NIL):
@@ -100,11 +112,11 @@ true when BODY ran at least once."
 (defun %with-recursion (ctx thunk)
   "Call THUNK one level deeper: :call, :call-expr and :recurse count
 together against the :recursion limit."
-  (let ((counters (render-context-counters ctx)))
+  (let ((counters (render-context-counters (%root ctx))))
     (incf (gethash :recursion counters 0))
     (unwind-protect
          (progn (%limit ctx :recursion (gethash :recursion counters))
-                (funcall thunk))
+           (funcall thunk))
       (decf (gethash :recursion counters)))))
 
 (defun %capture (emitter function)
@@ -129,6 +141,13 @@ dropped; EMITTER never saw any of its events."
   "While a block definition renders: NIL, or a function (emitter) that
 renders the next definition of that block ((:call-super)).")
 
+(defvar *block-name* nil
+  "0.6.0: the name of the block whose definition is rendering.")
+
+(defvar *own-blocks* '()
+  "0.6.0: the own block bodies of the template being rendered (one without
+:extends), ((name . function of the emitter)…), for (:block-ref NAME).")
+
 (defvar *interpreter-syntax* nil
   "The header :syntax of the template the interpreter is running.")
 
@@ -145,20 +164,30 @@ VALUES (the unset marker left out), its parent CTX's frame."
             do (%frame-set frame name value))
     frame))
 
+(defun %snapshot-frame-on (parent names values)
+  "0.6.0: generated code: a frame binding NAMES to VALUES (the unset marker
+left out) whose parent is PARENT (the template's view: the top-level frame)."
+  (let ((frame (%make-frame parent)))
+    (loop for name in names
+          for value in values
+          unless (eq value '%unset)
+            do (%frame-set frame name value))
+    frame))
+
 (defun %with-include-depth (ctx thunk)
   "Call THUNK one :include (or :render-source) level deeper (limit key
 :include-depth)."
-  (let ((counters (render-context-counters ctx)))
+  (let ((counters (render-context-counters (%root ctx))))
     (incf (gethash :include-depth counters 0))
     (unwind-protect
          (progn (%limit ctx :include-depth (gethash :include-depth counters))
            (funcall thunk))
       (decf (gethash :include-depth counters)))))
 
-(defun %run-included (ctx emitter template frame layer)
+(defun %run-included (ctx emitter template frame layer &optional (inherit t))
   "Render TEMPLATE into EMITTER inside the render CTX: FRAME is the frame it
 sees, LAYER (NIL: none) block overrides ((name . function)...) added inside
-the active ones."
+the active ones (0.6.0: INHERIT NIL, inside none)."
   (%with-include-depth
    ctx
    (lambda ()
@@ -168,12 +197,11 @@ the active ones."
            (function (if (eq (class-of emitter) (template-emitter-class template))
                          (template-function template)
                          (progn (%check-emitter (template-ir template) (class-of emitter))
-                           (%interpreter (template-ir template))))))
+                           (%interpreter (template-ir template)))))
+           (base (if inherit (render-context-blocks ctx) '())))
        (%with-context-slots (ctx (render-context-frame frame)
                                  (render-context-blocks
-                                  (if layer
-                                      (append (render-context-blocks ctx) (list layer))
-                                      (render-context-blocks ctx))))
+                                  (if layer (append base (list layer)) base)))
          (funcall function ctx emitter)))))
   nil)
 
@@ -232,12 +260,18 @@ compiles a source in its place."
                  :report (lambda (s) (write-string continue-report s))
                  nil))))))
 
-(defun %include (ctx emitter name-value frame layer ignore-missing syntax)
-  "(:include …), both modes. SYNTAX: the including template's header syntax."
+(defun %include (ctx emitter name-value frame layer ignore-missing syntax
+                 &optional (with-context t) (inherit-blocks t))
+  "(:include …), both modes. SYNTAX: the including template's header syntax.
+0.6.0: WITH-CONTEXT NIL renders in a child context (no variables, no data,
+no override layers); INHERIT-BLOCKS NIL starts with no override layers but
+LAYER."
   (let ((template (%find-included ctx name-value syntax (class-of emitter) ignore-missing
                                   "Render nothing for this include.")))
     (when template
-      (%run-included ctx emitter template frame layer))
+      (if with-context
+          (%run-included ctx emitter template frame layer inherit-blocks)
+          (%run-included (%child-context ctx nil nil) emitter template nil layer nil)))
     nil))
 
 ;;; ---- 0.5.0: modules and macro values (ir.lisp header, 0.5.0 ADDITIONS) ----
@@ -263,13 +297,28 @@ defined by the template being rendered (its name and value syntax)."
                                  :value-syntax *template-value-syntax*))
 
 (defun %ensure-macro (value)
-  "VALUE when it is a TEMPLATE-MACRO, else TEMPLATE-RENDER-ERROR: USE-VALUE's
-value, or (CONTINUE) undefined, in its place."
-  (if (typep value 'template-macro)
-      value
-      (%render-error (make-condition 'simple-error
-                                     :format-control "Not a macro: ~S"
-                                     :format-arguments (list value)))))
+  "VALUE when it is a TEMPLATE-MACRO. 0.6.0 (#27): an undefined VALUE is
+TEMPLATE-UNDEFINED-ERROR naming it (Jinja: calling an undefined), any other
+TEMPLATE-RENDER-ERROR with a message. USE-VALUE's value, or (CONTINUE)
+undefined, in its place."
+  (cond ((typep value 'template-macro) value)
+        ((template-undefined-p value)
+         (restart-case (%signal 'template-undefined-error
+                                :variable (template-undefined-name value))
+           (use-value (value)
+             :report "Use a value for the callee."
+             :interactive (lambda ()
+                            (format *query-io* "Value: ")
+                            (force-output *query-io*)
+                            (list (read *query-io*)))
+             value)
+           (continue ()
+             :report "Treat the call as undefined."
+             value)))
+        (t (let ((message (format nil "Not a macro: ~S" value)))
+             (%render-error (make-condition 'simple-error :format-control "~A"
+                                                          :format-arguments (list message))
+                            message)))))
 
 (defun %invoke-macro (macro emitter positional keywords caller)
   "Call the TEMPLATE-MACRO MACRO rendering to EMITTER. Errors inside it name
@@ -308,24 +357,39 @@ capture-emitter); VALUE not a macro: the restart's value (CONTINUE: undefined)."
         (%capture emitter (lambda (ce) (funcall function macro ce)))
         macro)))
 
+(defun %run-module (ctx capture template with-context frame detached)
+  "Run TEMPLATE's body into CAPTURE as a module (%IMPORT); its TEMPLATE-MODULE."
+  (let ((child (%child-context ctx (and with-context (render-context-data ctx))
+                               (and with-context frame)
+                               :detached detached))
+        (exports '()))
+    (let ((*template-module-sink* (lambda (e) (setf exports e))))
+      (%run-included child capture template (render-context-frame child) nil))
+    (make-instance 'template-module :name (template-name template)
+                                    :output (emitter-capture-result capture)
+                                    :exports exports)))
+
 (defun %import (ctx emitter name-value with-context frame syntax)
   "(:import NAME :with-context WITH-CONTEXT), both modes: a TEMPLATE-MODULE.
 The body renders into a capture emitter of EMITTER in a child context: with
 context it sees FRAME and the render data, else neither. Not found:
-TEMPLATE-NOT-FOUND, CONTINUE gives undefined."
+TEMPLATE-NOT-FOUND, CONTINUE gives undefined. 0.6.0: without context, in a
+caching environment, the module is cached there by (TEMPLATE capture class)
+and its body runs once."
   (let* ((capture (emitter-capture-emitter (or emitter (make-instance 'text-emitter))))
          (template (%find-included ctx name-value syntax (class-of capture) nil
                                    "Treat the import as undefined.")))
     (if (null template)
         (%undefined-value (first (%template-names name-value)))
-        (let ((child (%child-context ctx (and with-context (render-context-data ctx))
-                                     (and with-context frame)))
-              (exports '()))
-          (let ((*template-module-sink* (lambda (e) (setf exports e))))
-            (%run-included child capture template (render-context-frame child) nil))
-          (make-instance 'template-module :name (template-name template)
-                                          :output (emitter-capture-result capture)
-                                          :exports exports)))))
+        (let* ((env (render-context-environment ctx))
+               (cache (and (not with-context) (environment-cache-p env)
+                           (environment-module-cache env)))
+               (key (list template (class-of capture))))
+          (or (and cache (gethash key cache))
+              (let ((module (%run-module ctx capture template with-context frame (and cache t))))
+                (when cache
+                  (setf (gethash key cache) module))
+                module))))))
 
 (defun %render-source (ctx emitter source syntax frame)
   "(:render-source …), both modes: SOURCE compiled with SYNTAX (NIL: the
@@ -345,28 +409,52 @@ environment's) and rendered into EMITTER seeing FRAME."
 (defun %block (ctx emitter name own frame)
   "(:block NAME …), both modes: the definitions of NAME in the override
 layers, outermost first, then OWN (a function of the emitter: the block's
-body). The first renders, seeing FRAME; (:call-super) renders the next."
+body; 0.6.0: or NIL, none). The first renders, seeing FRAME; (:call-super)
+renders the next."
   (let ((chain (loop for layer in (render-context-blocks ctx)
                      for fn = (cdr (assoc name layer :test #'string=))
                      when fn collect fn)))
-    (labels ((own (e)
+    (labels ((run-own (e)
                (let ((*block-super* nil))
                  (funcall own e)))
              (run (fns e)
-               (let ((*block-super* (if (rest fns)
-                                        (lambda (e2) (run (rest fns) e2))
-                                        #'own)))
+               (let ((*block-super* (cond ((rest fns) (lambda (e2) (run (rest fns) e2)))
+                                          (own #'run-own)
+                                          (t nil))))
                  (%with-context-slots (ctx (render-context-frame frame))
                    (funcall (first fns) e)))))
-      (if chain
-          (run chain emitter)
-          (own emitter))))
+      (let ((*block-name* name))
+        (cond (chain (run chain emitter))
+              (own (run-own emitter))))))
   nil)
 
 (defun %call-super (emitter)
-  "(:call-super): the next definition of the enclosing block, if any."
-  (when *block-super*
-    (funcall *block-super* emitter))
+  "(:call-super): the next definition of the enclosing block. 0.6.0: none:
+TEMPLATE-RENDER-ERROR, CONTINUE renders nothing (Jinja: no parent block)."
+  (if *block-super*
+      (funcall *block-super* emitter)
+      (restart-case (%signal 'template-render-error
+                             :message (format nil "there is no parent block called ~S"
+                                              *block-name*))
+        (continue ()
+          :report "Render nothing for this (:call-super)."
+          nil)))
+  nil)
+
+(defun %block-ref (ctx emitter name frame)
+  "0.6.0: (:block-ref NAME), both modes: block NAME's active definition, as
+a (:block NAME) whose own body is that of the template being rendered
+(*OWN-BLOCKS*), seeing FRAME. No definition: TEMPLATE-RENDER-ERROR,
+CONTINUE renders nothing."
+  (let ((own (cdr (assoc name *own-blocks* :test #'string=))))
+    (if (or own (loop for layer in (render-context-blocks ctx)
+                        thereis (assoc name layer :test #'string=)))
+        (%block ctx emitter name own frame)
+        (restart-case (%signal 'template-render-error
+                               :message (format nil "no block called ~S" name))
+          (continue ()
+            :report "Render nothing for this block reference."
+            nil))))
   nil)
 
 (defun %extends-ops (header ops)
@@ -377,10 +465,27 @@ with every :block of OPS as an override (ir.lisp header, BLOCKS)."
         (let ((blocks '()))
           (%map-ops (lambda (op)
                       (when (eq (car op) :block)
-                        (push (cons (second op) (cddr op)) blocks)))
+                        (multiple-value-bind (name scoped body) (%block-parts (rest op))
+                          (declare (ignore scoped))
+                          (push (cons name body) blocks))))
                     ops)
           (list (list :include parent :blocks (nreverse blocks))))
         ops)))
+
+(defun %loop-control-p (x)
+  "0.6.0: true when X holds a (:break), (:continue) or (:recurse …) anywhere."
+  (and (consp x)
+       (or (member (car x) '(:break :continue :recurse))
+           (loop for tail on x
+                 while (consp tail)
+                 thereis (%loop-control-p (car tail))))))
+
+(defun %template-blocks (ops macros)
+  "0.6.0: every :block op (its core) in OPS and MACROS, in %MAP-OPS order."
+  (let ((blocks '()))
+    (%map-ops (lambda (op) (when (eq (car op) :block) (push op blocks)))
+              (list* :template (list :macros macros) ops))
+    (nreverse blocks)))
 
 (defun %argument (positional index keywords name default)
   "Parameter INDEX, named NAME, of a macro or caller call: the positional
@@ -492,7 +597,9 @@ macro and caller parameters), an EQUAL hash set."
   (definite '())       ; those of them that surely hold a value
   (caller nil)         ; the enclosing macro's caller variable, or NIL
   (rec nil)            ; (function . depth-variable) of the recursive :for
-  (syntax nil))        ; 0.3.0: the template's header :syntax           ; (function . depth-variable) of the recursive :for
+  (syntax nil)         ; 0.3.0: the template's header :syntax
+  (hoisted '())        ; 0.6.0: ((block-core . labels-function-name)…), unscoped blocks
+  (top-fn nil))        ; 0.6.0: the LABELS function giving the top-level frame        ; 0.3.0: the template's header :syntax           ; (function . depth-variable) of the recursive :for
 
 (defun %gcx-copy (g &key (proto nil proto-p) (brk nil brk-p) (cont nil cont-p)
                          (emitter nil emitter-p) (caller nil caller-p) (rec nil rec-p))
@@ -602,7 +709,7 @@ ITEM) and, when LOOP is a variable, \"loop\"."
         (:text `(progn (%note-text ,ctx ,(length (first a)))
                        ,(%event g :text (list (first a)))))
         (:value (let ((v (gensym "V")))
-                  `(let ((,v ,(%gen-expr (first a) g)))
+                  `(let ((,v (%output-value ,(%gen-expr (first a) g))))
                      (%note-value ,ctx ,v)
                      ,(%event g :value (list v (getf (rest a) :as :text))))))
         (:element (destructuring-bind (tag attrs &rest body) a
@@ -623,13 +730,20 @@ ITEM) and, when LOOP is a variable, \"loop\"."
                                   (first a))
                           (rest a) g))
         (:call (%gen-call a g (gcx-emitter g)))
-        (:block (let ((e (gensym "EMITTER")))
-                  `(%block ,ctx ,(gcx-emitter g) ',(first a)
-                           (lambda (,e)
-                             (declare (ignorable ,e))
-                             ,(%gen-frame '() (rest a) (%gcx-copy g :emitter e :proto nil)))
-                           ,(%gen-snapshot g))))
+        (:block (multiple-value-bind (name scoped body) (%block-parts a)
+                  (if scoped
+                      (let ((e (gensym "EMITTER")))
+                        `(%block ,ctx ,(gcx-emitter g) ',name
+                                 (lambda (,e)
+                                   (declare (ignorable ,e))
+                                   ,(%gen-frame '() body (%gcx-copy g :emitter e :proto nil)))
+                                 ,(%gen-snapshot g)))
+                      ;; 0.6.0: unscoped: hoisted next to the macros (top level only)
+                      `(%block ,ctx ,(gcx-emitter g) ',name
+                               #',(cdr (assoc core (gcx-hoisted g) :test #'equal))
+                               (,(gcx-top-fn g))))))
         (:call-super `(%call-super ,(gcx-emitter g)))
+        (:block-ref `(%block-ref ,ctx ,(gcx-emitter g) ',(first a) (,(gcx-top-fn g))))
         (:raise `(%raise ,(%gen-expr (first a) g)))
         ;; 0.2.0 (ir.lisp header: NEW OPS, SCOPES, COMPILE MODE)
         (:set (unless (member (first a) (gcx-visible g) :test #'string=)
@@ -638,9 +752,13 @@ ITEM) and, when LOOP is a variable, \"loop\"."
          `(setq ,(%sym g (first a)) ,(%gen-expr (second a) g)))
         (:set-attr `(template-set-attribute ,(%gen-expr (first a) g) ',(second a)
                                             ,(%gen-expr (third a) g)))
-        (:include (destructuring-bind (name &key ignore-missing blocks) a
-                    `(%include ,ctx ,(gcx-emitter g) ,(%gen-expr name g) ,(%gen-snapshot g)
-                               ,(%gen-overrides blocks g) ,ignore-missing ',(gcx-syntax g))))
+        (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
+                                              (inherit-blocks t))
+                      a
+                    `(%include ,ctx ,(gcx-emitter g) ,(%gen-expr name g)
+                               ,(if with-context (%gen-snapshot g) nil)
+                               ,(%gen-overrides blocks g) ,ignore-missing ',(gcx-syntax g)
+                               ,with-context ,inherit-blocks)))
         (:indent (let ((e (gensym "EMITTER")))
                    `(let ((,e (%line-prefix-emitter ,ctx ,(gcx-emitter g) ,(%gen-expr (first a) g))))
                       (declare (ignorable ,e))
@@ -917,43 +1035,96 @@ DEFAULT (generated code) runs only when NAME is unbound."
                         `(%make-macro-value ',(first a) #',fn)
                         `(%no-macro ',(first a))))))))))
 
+(defun %own-block-entries (blocks hoisted)
+  "0.6.0: the own block bodies of a template without :extends, the first
+:block of each name: ((name core function-name new-p)…). An unscoped one
+reuses its hoisted function (HOISTED); a scoped one gets a new one, unless
+its body leaves it with loop control (then (:block-ref NAME) finds only
+overrides)."
+  (let ((seen '()) (out '()))
+    (dolist (b blocks (nreverse out))
+      (multiple-value-bind (name scoped body) (%block-parts (rest b))
+        (unless (member name seen :test #'string=)
+          (push name seen)
+          (cond ((not scoped)
+                 (push (list name b (cdr (assoc b hoisted :test #'equal)) nil) out))
+                ((not (%loop-control-p body))
+                 (push (list name b (gensym "OWN") t) out))))))))
+
 (defun generate-code (ir emitter-class)
   "The form (lambda (ctx emitter) …) that renders IR (file header). Its
 parameters, like every variable in it, are uninterned symbols. 0.5.0: run
-as a module (%IMPORT), it hands its exports to the module sink."
+as a module (%IMPORT), it hands its exports to the module sink. 0.6.0:
+unscoped blocks, the top-level frame and (without :extends) the own block
+bodies for (:block-ref …) are LABELS functions next to the macros."
   (let ((class (and emitter-class (%check-emitter ir emitter-class))))
     (multiple-value-bind (ops macros syntax) (%template-parts ir)
       (let* ((ctx (make-symbol "CTX"))
              (emitter (make-symbol "EMITTER"))
              (sink (make-symbol "SINK"))
+             (view (make-symbol "VIEW"))
+             (value-syntax (make-symbol "VALUE-SYNTAX"))
+             (top-fn (gensym "TOP-FRAME"))
              (fns (mapcar (lambda (m) (cons (first m) (gensym "MACRO"))) macros))
+             (blocks (%template-blocks ops macros))
+             (hoisted (mapcar (lambda (b) (cons b (gensym "BLOCK")))
+                              (remove-duplicates
+                               (remove-if (lambda (b) (nth-value 1 (%block-parts (rest b)))) blocks)
+                               :test #'equal :from-end t)))
+             (own (and (not (and (consp ir) (eq (car ir) :template) (getf (second ir) :extends)))
+                       (%own-block-entries blocks hoisted)))
              (g (make-gcx :proto (and class (%prototype class)) :macros fns
                           :ctx ctx :emitter emitter
                           :syms (make-hash-table :test 'equal)
                           :bound-names (%bound-names ir)
-                          :syntax syntax))
+                          :syntax syntax :hoisted hoisted :top-fn top-fn))
              (top (%frame-set-names ops))
              (top-g (reduce (lambda (g name) (%gcx-bind g name nil)) top :initial-value g))
              (top-vars (mapcar (lambda (name) (%sym g name)) top)))
-        `(lambda (,ctx ,emitter)
-           (declare (ignorable ,ctx ,emitter))
-           (let ((*template-value-syntax* (%syntax-object ',syntax))
-                 (,sink (%take-module-sink)))
-             (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
-               (declare (ignorable ,@top-vars))
-               (labels ,(mapcar (lambda (m) (%gen-macro m top-g)) macros)
-                 (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
-                 ,@(%gen-ops ops top-g)
-                 (when ,sink
-                   (funcall ,sink
-                            (%module-exports
-                             (list ,@(loop for name in top
-                                           for var in top-vars
-                                           collect `(cons ',name ,var)))
-                             (list ,@(loop for (name . fn) in fns
-                                           collect `(cons ',name
-                                                          (%make-macro-value ',name #',fn)))))))
-                 nil))))))))
+        (flet ((body-fn (fname body)
+                 (let ((e (gensym "EMITTER")))
+                   `(,fname (,e)
+                     (declare (ignorable ,e))
+                     (let ((*template-value-syntax* ,value-syntax))
+                       ,(%gen-frame '() body
+                                    (%gcx-copy top-g :emitter e :proto nil :brk nil
+                                                     :cont nil :rec nil :caller nil)))))))
+          `(lambda (,ctx ,emitter)
+             (declare (ignorable ,ctx ,emitter))
+             (let* ((*template-value-syntax* (%syntax-object ',syntax))
+                    (,value-syntax *template-value-syntax*)
+                    (,view (render-context-frame ,ctx))
+                    (,sink (%take-module-sink)))
+               (declare (ignorable ,value-syntax ,view))
+               (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
+                 (declare (ignorable ,@top-vars))
+                 (labels (,@(mapcar (lambda (m) (%gen-macro m top-g)) macros)
+                          (,top-fn () (%snapshot-frame-on ,view ',top (list ,@top-vars)))
+                          ,@(loop for (b . fname) in hoisted
+                              collect (body-fn fname (nth-value 2 (%block-parts (rest b)))))
+                          ,@(loop for (nil b fname new) in own
+                              when new
+                              collect (body-fn fname (nth-value 2 (%block-parts (rest b))))))
+                   (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)
+                                       (function ,top-fn)
+                                       ,@(mapcar (lambda (h) `(function ,(cdr h))) hoisted)
+                                       ,@(loop for (nil nil fname new) in own
+                                               when new collect `(function ,fname))))
+                   (let (,@(and own
+                                `((*own-blocks*
+                                   (list ,@(loop for (name nil fname) in own
+                                                 collect `(cons ',name #',fname)))))))
+                     ,@(%gen-ops ops top-g))
+                   (when ,sink
+                     (funcall ,sink
+                              (%module-exports
+                               (list ,@(loop for name in top
+                                             for var in top-vars
+                                             collect `(cons ',name ,var)))
+                               (list ,@(loop for (name . fn) in fns
+                                             collect `(cons ',name
+                                                            (%make-macro-value ',name #',fn)))))))
+                   nil)))))))))
 
 ;;; ---- The interpreter: walks the IR with the same runtime ----
 ;;;
@@ -965,27 +1136,56 @@ as a module (%IMPORT), it hands its exports to the module sink."
 (defun %interpreter (ir)
   "A (lambda (ctx emitter)) that interprets the validated IR. 0.3.0: the
 template body's frame has CTX's frame as parent (an :include's view). 0.5.0:
-run as a module (%IMPORT), it hands its exports to the module sink."
+run as a module (%IMPORT), it hands its exports to the module sink. 0.6.0:
+without :extends, it binds its own block bodies for (:block-ref …)."
   (multiple-value-bind (ops macros syntax) (%template-parts ir)
-    (lambda (ctx emitter)
-      (let ((sink (%take-module-sink))
-            (*interpreter-macros* macros)
+    (let ((own (and (not (and (consp ir) (eq (car ir) :template) (getf (second ir) :extends)))
+                    (mapcar (lambda (entry)
+                              (cons (first entry)
+                                    (nth-value 2 (%block-parts (rest (second entry))))))
+                            (%own-block-entries (%template-blocks ops macros) '())))))
+      (lambda (ctx emitter)
+        (let* ((sink (%take-module-sink))
+               (*interpreter-macros* macros)
+               (*interpreter-syntax* syntax)
+               (*template-value-syntax* (%syntax-object syntax))
+               (top (%make-frame (render-context-frame ctx)))
+               (*own-blocks* (if own
+                                 (mapcar (lambda (entry)
+                                           (cons (car entry)
+                                                 (%interpreter-own (cdr entry) ctx top)))
+                                         own)
+                                 *own-blocks*)))
+          (%with-context-slots (ctx (render-context-frame top)
+                                    (render-context-top-frame top)
+                                    (render-context-caller nil)
+                                    (render-context-recurse nil))
+            (%run-ops ops ctx emitter nil)
+            (when sink
+              (funcall sink
+                       (%module-exports
+                        (reverse (%frame-vars top))
+                        (mapcar (lambda (m)
+                                  (cons (first m) (%interpreter-macro-value (first m) ctx)))
+                                macros))))))
+        nil))))
+
+(defun %interpreter-own (body ctx top)
+  "0.6.0: a block body as a function of the emitter (interpreter): a frame
+on TOP (the template's top-level frame), with the running template's
+macros and syntax, no caller, no recursive loop."
+  (let ((macros *interpreter-macros*)
+        (syntax *interpreter-syntax*)
+        (value-syntax *template-value-syntax*))
+    (lambda (e)
+      (let ((*interpreter-macros* macros)
             (*interpreter-syntax* syntax)
-            (*template-value-syntax* (%syntax-object syntax))
-            (top (%make-frame (render-context-frame ctx))))
+            (*template-value-syntax* value-syntax))
         (%with-context-slots (ctx (render-context-frame top)
                                   (render-context-top-frame top)
                                   (render-context-caller nil)
                                   (render-context-recurse nil))
-          (%run-ops ops ctx emitter nil)
-          (when sink
-            (funcall sink
-                     (%module-exports
-                      (reverse (%frame-vars top))
-                      (mapcar (lambda (m)
-                                (cons (first m) (%interpreter-macro-value (first m) ctx)))
-                              macros))))))
-      nil)))
+          (%run-frame body ctx e nil))))))
 
 (defun %run-ops (ops ctx emitter loop)
   (dolist (op ops) (%run-op op ctx emitter loop)))
@@ -1009,7 +1209,7 @@ run as a module (%IMPORT), it hands its exports to the module sink."
         (ecase head
           (:text (%note-text ctx (length (first a)))
            (emit-text emitter (first a)))
-          (:value (let ((v (ev (first a))))
+          (:value (let ((v (%output-value (ev (first a)))))
                     (%note-value ctx v)
                     (emit-value emitter v (getf (rest a) :as :text))))
           (:element (destructuring-bind (tag attrs &rest body) a
@@ -1026,18 +1226,25 @@ run as a module (%IMPORT), it hands its exports to the module sink."
                         do (%frame-set (render-context-frame ctx) name (ev e)))
                   (%run-ops (rest a) ctx emitter loop)))
           (:call (%interpret-call a ctx emitter))
-          (:block (%block ctx emitter (first a)
-                          (lambda (e) (%run-frame (rest a) ctx e loop))
-                          (render-context-frame ctx)))
+          (:block (multiple-value-bind (name scoped body) (%block-parts a)
+                    (if scoped
+                        (%block ctx emitter name
+                                (lambda (e) (%run-frame body ctx e loop))
+                                (render-context-frame ctx))
+                        (let ((top (render-context-top-frame ctx)))
+                          (%block ctx emitter name (%interpreter-own body ctx top) top)))))
           (:call-super (%call-super emitter))
+          (:block-ref (%block-ref ctx emitter (first a) (render-context-top-frame ctx)))
           (:raise (%raise (ev (first a))))
           ;; 0.2.0 (ir.lisp header)
           (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
           (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))
-          (:include (destructuring-bind (name &key ignore-missing blocks) a
-                      (%include ctx emitter (ev name) (render-context-frame ctx)
+          (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
+                                                (inherit-blocks t))
+                        a
+                      (%include ctx emitter (ev name) (and with-context (render-context-frame ctx))
                                 (%interpret-overrides blocks ctx) ignore-missing
-                                *interpreter-syntax*)))
+                                *interpreter-syntax* with-context inherit-blocks)))
           (:indent (%run-ops (rest a) ctx (%line-prefix-emitter ctx emitter (ev (first a))) loop))
           (:render-source (destructuring-bind (source &key syntax) a
                             (%render-source ctx emitter (ev source)

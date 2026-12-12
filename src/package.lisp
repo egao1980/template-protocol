@@ -86,6 +86,7 @@
    #:template-value-string
    #:template-macro
    #:template-macro-name
-   #:template-module))
+   #:template-module
+   #:template-module-name))
 
 (in-package #:template-protocol)

@@ -26,7 +26,9 @@
 ;;;            computing it: 10 ** 10 ** 10 stops at once);
 ;;;            a missing key or NIL means no limit. Other keys are kept for
 ;;;            front ends (CHECK-TEMPLATE-LIMIT, render.lisp). The core sets
-;;;            no defaults: a front end's untrusted presets do
+;;;            one default: 0.6.0, with the :untrusted profile and no
+;;;            :include-depth key, :include-depth 64 (MAKE-RENDER-CONTEXT).
+;;;            The rest come from a front end's untrusted presets
 ;;;            (template-backend-jinja 0.2.0). RENDER-TEMPLATE :LIMITS
 ;;;            overrides them for one render.
 ;;; FILTERS, TESTS, GLOBALS, METHODS (0.2.1)
@@ -38,7 +40,9 @@
 ;;;            later with the REGISTER-* functions.
 ;;; CACHE      true (default): COMPILE-TEMPLATE caches in this environment,
 ;;;            keyed by loader, name, syntax, profile, emitter class and the
-;;;            source (EQUAL on IR, STRING= on text). NIL: no cache.
+;;;            source (EQUAL on IR, STRING= on text); 0.6.0: so are modules
+;;;            imported without context (ir.lisp, 0.6.0 MODULES). NIL: no
+;;;            cache.
 
 (defclass template-environment ()
   ((loader :initarg :loader :initform nil :reader environment-loader)
@@ -52,6 +56,9 @@
    (globals :initarg :globals :initform nil :reader environment-globals)
    (cache :initarg :cache :initform t :reader environment-cache-p)
    (cache-table :initform (make-hash-table :test 'equal) :reader environment-cache)
+   (module-cache :initform (make-hash-table :test 'equal) :reader environment-module-cache
+                 :documentation "0.6.0: modules imported without context, by
+(TEMPLATE capture-emitter-class); used when CACHE is true.")
    (limits :initarg :limits :initform nil :reader environment-limits)))
 
 ;;; The registry slots hold NIL or an EQUAL hash table in the format of the

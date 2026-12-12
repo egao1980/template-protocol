@@ -1,6 +1,6 @@
 (defsystem "template-protocol"
-  :version "0.5.0"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data; 0.4.0: (:var NAME :default EXPR), per-syntax value output through template-value-string; 0.5.0: macros as values, imports, dynamic :extends)"
+  :version "0.6.0"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data; 0.4.0: (:var NAME :default EXPR), per-syntax value output through template-value-string; 0.5.0: macros as values, imports, dynamic :extends; 0.6.0: unscoped blocks, :block-ref, include :with-context / :inherit-blocks, module cache)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
@@ -72,7 +72,10 @@
                ;; 0.4.0: template-value-string, #18
                (:file "value-string-test")
                ;; 0.5.0: macros as values, imports, dynamic :extends, #20
-               (:file "import-test"))
+               (:file "import-test")
+               ;; 0.6.0: block and include options (#21-#24), modules (#26)
+               (:file "block-scope-test")
+               (:file "module-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
