@@ -83,6 +83,9 @@
    #:find-syntax-by-extension
    #:render-context-data
    #:line-prefix-emitter
-   #:template-value-string))
+   #:template-value-string
+   #:template-macro
+   #:template-macro-name
+   #:template-module))
 
 (in-package #:template-protocol)

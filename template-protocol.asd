@@ -70,7 +70,9 @@
                ;; 0.4.0: (:var NAME :default EXPR), #17
                (:file "var-default-test")
                ;; 0.4.0: template-value-string, #18
-               (:file "value-string-test"))
+               (:file "value-string-test")
+               ;; 0.5.0: macros as values, imports, dynamic :extends, #20
+               (:file "import-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
