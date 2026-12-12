@@ -72,7 +72,10 @@
                ;; 0.4.0: template-value-string, #18
                (:file "value-string-test")
                ;; 0.5.0: macros as values, imports, dynamic :extends, #20
-               (:file "import-test"))
+               (:file "import-test")
+               ;; 0.6.0: block and include options (#21-#24), modules (#26)
+               (:file "block-scope-test")
+               (:file "module-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
