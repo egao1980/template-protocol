@@ -535,6 +535,33 @@
 ;;;   TEMPLATE-ERROR-MESSAGE, NIL by default); when set, the report is it.
 
 
+;;; ===================== 0.8.0 ADDITIONS (normative) =====================
+;;;
+;;; HIDE SCOPE (#35)
+;;;   (:include NAME ... :hide (NAME...) :hide-scope SCOPE), same on
+;;;   (:import NAME :with-context T :hide (NAME...) :hide-scope SCOPE).
+;;;   SCOPE :all (default, 0.7.0): a hidden name reads the render data.
+;;;   :inner: only bindings inside the running template's top-level frame
+;;;   are hidden; the lookup goes on at the top-level frame (its :set names,
+;;;   then the view the template was given, then the render data). Jinja: a
+;;;   top-level {% set loop %} reaches an include inside a for. VALIDATION:
+;;;   :all or :inner, once, only with :hide (else TEMPLATE-SYNTAX-ERROR).
+;;;
+;;; OPERATOR HOOKS (#36)
+;;;   (:op "+" A B) calls the GF TEMPLATE-ADD, (:op "~" A B) TEMPLATE-CONCAT
+;;;   (expression.lisp), both modes. Default methods: the 0.7.0 behaviour. A
+;;;   backend defines them for its own value types (safe-html + string).
+;;;
+;;; ATTRIBUTE VALUES (#37)
+;;;   Each (:attr NAME VALUE) whose VALUE is not a literal string goes
+;;;   through the GF EMITTER-ATTRIBUTE-VALUE (emitter tag name parts)
+;;;   (emitter.lisp): PARTS (:text . STRING) / (:value . OBJECT) for an
+;;;   attribute made of parts, ((:expr . OBJECT)) for one expression; the
+;;;   objects are the expression values, untouched. Its value goes in the
+;;;   BEGIN-ELEMENT alist. Default method: the 0.7.0 string. LINE-PREFIX-
+;;;   EMITTER forwards it to its target.
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -697,10 +724,20 @@ VAR bound to the replacement."
 
 (defun %v-hide (options with-context what)
   "0.7.0: the :hide option of :include / :import: given at most once, a list
-of strings, only with context."
-  (let ((n (loop for (k nil) on options by #'cddr count (eq k :hide))))
+of strings, only with context. 0.8.0: :hide-scope :all or :inner, at most
+once, only with :hide."
+  (let ((n (loop for (k nil) on options by #'cddr count (eq k :hide)))
+        (s (loop for (k nil) on options by #'cddr count (eq k :hide-scope))))
     (when (> n 1)
       (%syntax "~A: :hide given more than once" what))
+    (when (> s 1)
+      (%syntax "~A: :hide-scope given more than once" what))
+    (when (and (= s 1) (/= n 1))
+      (%syntax "~A :hide-scope needs :hide" what))
+    (when (= s 1)
+      (unless (member (getf options :hide-scope) '(:all :inner))
+        (%syntax "~A :hide-scope must be :ALL or :INNER, got ~S" what
+                 (getf options :hide-scope))))
     (when (= n 1)
       (let ((names (getf options :hide)))
         (unless (and (%proper-list-p names) (every #'stringp names))
@@ -808,7 +845,7 @@ of strings, only with context."
            (%v-expr (third args) cx)))
     (:include (%arity args 1 nil ":include")
               (destructuring-bind (name &rest options) args
-                (%plist-check options '(:ignore-missing :blocks :with-context :inherit-blocks :hide)
+                (%plist-check options '(:ignore-missing :blocks :with-context :inherit-blocks :hide :hide-scope)
                               ":include")
                 (dolist (key '(:ignore-missing :with-context :inherit-blocks))
                   (unless (member (getf options key) '(t nil))
@@ -820,7 +857,7 @@ of strings, only with context."
                        (loop for (k v) on options by #'cddr
                              collect k
                              collect (ecase k
-                                       ((:ignore-missing :with-context :inherit-blocks :hide) v)
+                                       ((:ignore-missing :with-context :inherit-blocks :hide :hide-scope) v)
                                        (:blocks (%v-overrides v cx)))))))
     (:indent (%arity args 1 nil ":indent")
              (cons (%v-expr (first args) cx) (%v-ops (rest args) cx)))
@@ -1011,10 +1048,10 @@ caller-params. :caller-params only together with :caller."
        (exprs args))
       (:data (%arity args 0 0 ":data") args)
       ;; 0.5.0 (file header, 0.5.0 ADDITIONS)
-      (:import (unless (member (length args) '(1 3 5))
-                 (%syntax ":import takes NAME [:with-context T-OR-NIL] [:hide (NAME...)], got ~S"
+      (:import (unless (member (length args) '(1 3 5 7))
+                 (%syntax ":import takes NAME [:with-context T-OR-NIL] [:hide (NAME...)] [:hide-scope SCOPE], got ~S"
                           args))
-               (%plist-check (rest args) '(:with-context :hide) ":import")
+               (%plist-check (rest args) '(:with-context :hide :hide-scope) ":import")
                (unless (member (getf (rest args) :with-context) '(t nil))
                  (%syntax ":import :with-context must be T or NIL, got ~S"
                           (getf (rest args) :with-context)))

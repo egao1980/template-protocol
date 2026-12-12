@@ -745,7 +745,7 @@ ITEM) and, when LOOP is a variable, \"loop\"."
                      ,(%event g :value (list v (getf (rest a) :as :text))))))
         (:element (destructuring-bind (tag attrs &rest body) a
                     (let ((attrs-var (gensym "ATTRS")))
-                      `(let ((,attrs-var ,(%gen-attrs attrs g)))
+                      `(let ((,attrs-var ,(%gen-attrs attrs tag g)))
                          ,(%event g :begin-element (list `',tag attrs-var))
                          ,@(%gen-ops body g)
                          ,(%event g :end-element (list `',tag))))))
@@ -784,14 +784,10 @@ ITEM) and, when LOOP is a variable, \"loop\"."
         (:set-attr `(template-set-attribute ,(%gen-expr (first a) g) ',(second a)
                                             ,(%gen-expr (third a) g)))
         (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
-                                              (inherit-blocks t) hide)
+                                              (inherit-blocks t) hide (hide-scope :all))
                       a
                     `(%include ,ctx ,(gcx-emitter g) ,(%gen-expr name g)
-                               ,(if with-context
-                                    (if hide
-                                        `(%hide-names ,(%gen-snapshot g) ',hide)
-                                        (%gen-snapshot g))
-                                    nil)
+                               ,(if with-context (%gen-hidden-view hide hide-scope g) nil)
                                ,(%gen-overrides blocks g) ,ignore-missing ',(gcx-syntax g)
                                ,with-context ,inherit-blocks)))
         (:indent (let ((e (gensym "EMITTER")))
@@ -811,6 +807,14 @@ ITEM) and, when LOOP is a variable, \"loop\"."
         `(%snapshot-frame ,ctx ',(gcx-visible g)
                           (list ,@(mapcar (lambda (n) (%sym g n)) (gcx-visible g))))
         `(render-context-frame ,ctx))))
+
+(defun %gen-hidden-view (hide scope g)
+  "0.7.0: the view an :include / :import with context passes: the snapshot,
+with HIDE hidden. 0.8.0: SCOPE :inner goes on at the top-level frame."
+  (cond ((null hide) (%gen-snapshot g))
+        ((eq scope :inner)
+         `(%hide-names ,(%gen-snapshot g) ',hide :inner (,(gcx-top-fn g))))
+        (t `(%hide-names ,(%gen-snapshot g) ',hide))))
 
 (defun %gen-overrides (blocks g)
   "0.3.0: the override layer of an :include's BLOCKS, ((name . function)…).
@@ -921,7 +925,7 @@ sees the top-level frame only."
                                                      :brk nil :cont nil :rec nil))))
         nil))))
 
-(defun %gen-attrs (attrs g)
+(defun %gen-attrs (attrs tag g)
   (let ((acc (gensym "ACC")))
     (labels ((pushes (list)
                (mapcar #'one list))
@@ -930,7 +934,8 @@ sees the top-level frame only."
                  (%at-position
                   pos
                   (ecase (car core)
-                    (:attr `(push (cons ',(second core) ,(%gen-attr-value (third core) g))
+                    (:attr `(push (cons ',(second core)
+                                        ,(%gen-attr-value (third core) tag (second core) g))
                                   ,acc))
                     (:if `(if (template-truthy-p ,(%gen-expr (second core) g))
                               (progn ,@(pushes (third core)) nil)
@@ -939,21 +944,23 @@ sees the top-level frame only."
          ,@(pushes attrs)
          (nreverse ,acc)))))
 
-(defun %gen-attr-value (value g)
-  (cond ((stringp value) value)
-        ((%attr-parts-p value)
-         (let ((s (gensym "S")))
-           `(with-output-to-string (,s)
-              ,@(mapcar (lambda (part)
-                          (multiple-value-bind (core pos) (%strip-at part)
-                            (%at-position
-                             pos
-                             (ecase (car core)
-                               (:text `(write-string ,(second core) ,s))
-                               (:value `(template-write-string ,(%gen-expr (second core) g)
-                                                              ,s))))))
-                        value))))
-        (t `(template-string ,(%gen-expr value g)))))
+(defun %gen-attr-value (value tag name g)
+  "0.8.0: a literal string as is; anything else through
+EMITTER-ATTRIBUTE-VALUE with its parts."
+  (if (stringp value)
+      value
+      `(emitter-attribute-value
+        ,(gcx-emitter g) ',tag ',name
+        ,(if (%attr-parts-p value)
+             `(list ,@(mapcar (lambda (part)
+                                (multiple-value-bind (core pos) (%strip-at part)
+                                  (%at-position
+                                   pos
+                                   (ecase (car core)
+                                     (:text `'(:text . ,(second core)))
+                                     (:value `(cons :value ,(%gen-expr (second core) g)))))))
+                              value))
+             `(list (cons :expr ,(%gen-expr value g)))))))
 
 (defun %gen-expr (x g)
   (cond ((or (stringp x) (realp x)) x)
@@ -1062,12 +1069,9 @@ DEFAULT (generated code) runs only when NAME is unbound."
                                    (lambda (,ce) (,(car rec) ,v (1+ ,(cdr rec)) ,ce))))))
           (:data `(render-context-data ,ctx))
           ;; 0.5.0 (ir.lisp header: 0.5.0 ADDITIONS)
-          (:import (destructuring-bind (name &key with-context hide) a
+          (:import (destructuring-bind (name &key with-context hide (hide-scope :all)) a
                      `(%import ,ctx ,(gcx-emitter g) ,(ge name) ,with-context
-                               ,(and with-context
-                                     (if hide
-                                         `(%hide-names ,(%gen-snapshot g) ',hide)
-                                         (%gen-snapshot g)))
+                               ,(and with-context (%gen-hidden-view hide hide-scope g))
                                ',(gcx-syntax g))))
           (:call-name (destructuring-bind (name args) a  ; 0.7.0
                         (multiple-value-bind (positional keywords) (%gen-call-args args g)
@@ -1261,7 +1265,7 @@ macros and syntax, no caller, no recursive loop."
                     (%note-value ctx v)
                     (emit-value emitter v (getf (rest a) :as :text))))
           (:element (destructuring-bind (tag attrs &rest body) a
-                      (begin-element emitter tag (%run-attrs attrs ctx emitter))
+                      (begin-element emitter tag (%run-attrs attrs tag ctx emitter))
                       (%run-ops body ctx emitter loop)
                       (end-element emitter tag)))
           (:if (%run-ops (if (template-truthy-p (ev (first a))) (second a) (third a))
@@ -1288,10 +1292,12 @@ macros and syntax, no caller, no recursive loop."
           (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
           (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))
           (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
-                                                (inherit-blocks t) hide)
+                                                (inherit-blocks t) hide (hide-scope :all))
                         a
                       (%include ctx emitter (ev name)
-                                (and with-context (%hide-names (render-context-frame ctx) hide))
+                                (and with-context
+                                     (%hide-names (render-context-frame ctx) hide hide-scope
+                                                  (render-context-top-frame ctx)))
                                 (%interpret-overrides blocks ctx) ignore-missing
                                 *interpreter-syntax* with-context inherit-blocks)))
           (:indent (%run-ops (rest a) ctx (%line-prefix-emitter ctx emitter (ev (first a))) loop))
@@ -1453,12 +1459,14 @@ CTX, the running template's top-level frame and macros."
 
 (defun %interpret-import (a ctx emitter)
   "0.5.0: (:import NAME :with-context WITH-CONTEXT) in the interpreter (0.7.0:
-:hide)."
-  (destructuring-bind (name &key with-context hide) a
+:hide; 0.8.0: :hide-scope)."
+  (destructuring-bind (name &key with-context hide (hide-scope :all)) a
     (%import ctx emitter (%eval-expr name ctx emitter) with-context
-             (%hide-names (render-context-frame ctx) hide) *interpreter-syntax*)))
+             (%hide-names (render-context-frame ctx) hide hide-scope
+                          (render-context-top-frame ctx))
+             *interpreter-syntax*)))
 
-(defun %run-attrs (attrs ctx emitter)
+(defun %run-attrs (attrs tag ctx emitter)
   "The attribute alist of an :element (interpreter)."
   (let ((acc '()))
     (labels ((walk (list) (dolist (attr list) (one attr)))
@@ -1467,7 +1475,8 @@ CTX, the running template's top-level frame and macros."
                  (let ((*template-position* (or pos *template-position*)))
                    (ecase (car core)
                      (:attr (push (cons (second core)
-                                        (%run-attr-value (third core) ctx emitter))
+                                        (%run-attr-value (third core) tag (second core)
+                                                         ctx emitter))
                                   acc))
                      (:if (if (template-truthy-p (%eval-expr (second core) ctx emitter))
                               (walk (third core))
@@ -1475,13 +1484,19 @@ CTX, the running template's top-level frame and macros."
       (walk attrs))
     (nreverse acc)))
 
-(defun %run-attr-value (value ctx emitter)
-  (cond ((stringp value) value)
-        ((%attr-parts-p value)
-         (with-output-to-string (s)
-           (dolist (part value)
-             (let ((core (%strip-at part)))
-               (ecase (car core)
-                 (:text (write-string (second core) s))
-                 (:value (template-write-string (%eval-expr (second core) ctx emitter) s)))))))
-        (t (template-string (%eval-expr value ctx emitter)))))
+(defun %run-attr-value (value tag name ctx emitter)
+  "0.8.0: a literal string as is; anything else through
+EMITTER-ATTRIBUTE-VALUE with its parts."
+  (if (stringp value)
+      value
+      (emitter-attribute-value
+       emitter tag name
+       (if (%attr-parts-p value)
+           (mapcar (lambda (part)
+                     (multiple-value-bind (core pos) (%strip-at part)
+                       (let ((*template-position* (or pos *template-position*)))
+                         (ecase (car core)
+                           (:text (cons :text (second core)))
+                           (:value (cons :value (%eval-expr (second core) ctx emitter)))))))
+                   value)
+           (list (cons :expr (%eval-expr value ctx emitter)))))))

@@ -68,6 +68,40 @@
       (ok (and c (equal (template-error-variable c) "loop"))
           (format nil "~(~A~): a hidden name is undefined under :strict" mode)))))
 
+;;; ---- #35: :hide-scope :inner (0.8.0) ----
+;;; Jinja 3.1.6: a top-level {% set loop %} still reaches an include inside a
+;;; for; the for's own loop does not.
+
+(deftest include-hide-scope-inner
+  (check-include-rows
+   `(("{% set loop = 'S' %}{% for x in [1] %}{% include 'x-loop' %}{% endfor %}"
+      ((:set "loop" "S") (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :inner))))
+      "[1|S]" ,(ctx "loop" "D"))
+     ("the default :all still reads the render data (0.7.0)"
+      ((:set "loop" "S") (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :all))))
+      "[1|D]" ,(ctx "loop" "D"))
+     ("no top-level binding: the render data"
+      ((:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :inner))))
+      "[1|D]" ,(ctx "loop" "D"))
+     ("at the top level the :set is visible"
+      ((:set "loop" "S") (:include "loop" :hide ("loop") :hide-scope :inner))
+      "S")
+     ("an include in an include: the outer template's top-level :set"
+      ((:set "loop" "S") (:for ("y" (:list 1)) ((:include "mid" :hide ("loop") :hide-scope :inner))))
+      "[2|S]")
+     ("inside a macro: the top-level frame at the call"
+      (:template (:macros (("m" () (:for ("x" (:list 1))
+                                         ((:include "x-loop" :hide ("loop") :hide-scope :inner))))))
+                 (:set "loop" "S") (:call "m" ()))
+      "[1|S]")
+     (":import with context"
+      ((:set "loop" "S")
+       (:for ("x" (:list 1))
+             ((:value (:get (:import "v-loop" :with-context t :hide ("loop") :hide-scope :inner) "v")))))
+      "S"))
+   :loader (lookup-loader "mid" '((:for ("x" (:list 2))
+                                        ((:include "x-loop" :hide ("loop") :hide-scope :inner)))))))
+
 ;;; ---- #31: (:call-name NAME (ARG...)) ----
 
 (defparameter +m-macros+
@@ -176,6 +210,12 @@
                 ((:include "i" :with-context nil :hide ("loop")))
                 ((:value (:import "i" :hide ("loop"))))
                 ((:value (:import "i" :with-context t :hide (:var "x"))))
+                ;; 0.8.0 :hide-scope (#35)
+                ((:include "i" :hide ("loop") :hide-scope :outer))
+                ((:include "i" :hide-scope :inner))
+                ((:include "i" :hide ("loop") :hide-scope :inner :hide-scope :all))
+                ((:value (:import "i" :with-context t :hide-scope :inner)))
+                ((:value (:import "i" :with-context t :hide ("loop") :hide-scope t)))
                 ((:value (:call-name "m")))
                 ((:value (:call-name 1 ())))
                 ((:value (:call-name "m" () ())))
@@ -183,7 +223,9 @@
     (ok (condition-of (lambda () (validate-ir ir)) 'template-syntax-error) (prin1-to-string ir)))
   (dolist (ir '(((:include "i" :hide ("loop")))
                 ((:include "i" :hide ()))
+                ((:include "i" :hide ("loop") :hide-scope :inner))
                 ((:value (:import "i" :with-context t :hide ("loop"))))
+                ((:value (:import "i" :with-context t :hide ("loop") :hide-scope :all)))
                 ((:value (:call-name "m" ())))
                 ((:value (:call-name "t-hello" (1 (:kw "a" 2)))))))
     (ok (equal (handler-case (validate-template ir :profile :untrusted) (error (c) c)) ir)
