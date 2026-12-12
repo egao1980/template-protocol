@@ -413,7 +413,8 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
         (:recurse (let ((iterable (ev (first a)))
                         (recurse (render-context-recurse ctx)))
                     (%recurse ctx emitter
-                              (lambda (ce) (funcall recurse iterable ce)))))))))
+                              (lambda (ce) (funcall recurse iterable ce)))))
+        (:data (render-context-data ctx))))))
 
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a

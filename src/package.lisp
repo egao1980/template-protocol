@@ -66,6 +66,22 @@
    #:template-syntax #:lisp-syntax #:register-syntax #:find-syntax
    #:parse-template
    ;; deftemplate (deftemplate.lisp)
-   #:deftemplate))
+   #:deftemplate
+   ;; 0.3.0: loaders (loader.lisp), templates by name (render.lisp), the
+   ;; syntax of a file extension (lisp-syntax.lisp), the render data,
+   ;; the emitter of (:indent …) (emitter.lisp)
+   #:template-loader
+   #:template-loader-source
+   #:string-loader
+   #:directory-loader
+   #:make-string-loader
+   #:make-directory-loader
+   #:make-system-loader
+   #:environment-loader
+   #:environment-syntax
+   #:get-template
+   #:find-syntax-by-extension
+   #:render-context-data
+   #:line-prefix-emitter))
 
 (in-package #:template-protocol)

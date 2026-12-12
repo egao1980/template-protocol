@@ -27,6 +27,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.2.1**: per-environment registries. `make-template-environment` takes `:filters`, `:tests`, `:globals` and `:methods` entry lists, and `register-template-*` takes `:environment`. Names resolve in the environment's registry first, then the global one: in validation, in the profile's `:safe` check, in generated code and in the interpreter. A template resolves names in the environment it was compiled in (`src/registries.lisp` header).
 
+**0.3.0**: other templates at render time. Loaders (`make-string-loader`, `make-directory-loader`, `make-system-loader`, any `template-loader-source` method) and `get-template`. New IR: `(:include NAME &key ignore-missing blocks)` (name computed at render time, block overrides, the caller's variables visible), `(:indent PREFIX . BODY)` (a prefix on every output line), `(:render-source SOURCE &key syntax)` (compile and render a source in place), `(:data)` (the render data, which may now be any value). `(:block …)`, `(:call-super)` and the `:extends` header work through the same override layers. `find-syntax-by-extension`. Rules: the "0.3.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.
