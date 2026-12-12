@@ -31,6 +31,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.4.0**: `(:var NAME :default EXPR)`: NAME's value when bound (frames or render data), else EXPR's, with no undefined handling in any `:undefined` mode (#17). `(template-value-string syntax value)`: the output of `(:value …)` goes through this GF with the rendering template's syntax object (NIL for IR without a header `:syntax`); the default is `template-string`, front ends specialise it on their syntax class (#18). Rules: the "0.4.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.5.0**: macros as values, imports, dynamic `:extends` (#20). `(:import NAME &key with-context)` renders another template once and gives a `template-module`: its header macros and top-level `:set` names as exports (names starting with `_` stay private), its output as its string. `(:macro NAME)` gives a macro of this template as a `template-macro`. `:call` / `:call-expr` take an expression as callee; its value must be a `template-macro`. The header `:extends` may be an expression (a name or a list of names). Rules: the "0.5.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.

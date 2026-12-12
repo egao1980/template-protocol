@@ -58,7 +58,8 @@ parent of every macro frame.")
    (recurse :initform nil :accessor render-context-recurse
             :documentation "Interpreter: inside a :recursive :for, a function
 (iterable emitter) that runs it one level deeper.")
-   (counters :initform (make-hash-table :test 'eq) :reader render-context-counters)
+   (counters :initarg :counters :initform (make-hash-table :test 'eq)
+             :reader render-context-counters)
    (undefined :initarg :undefined :initform :lenient :reader render-context-undefined)
    (limits :initarg :limits :initform nil :reader render-context-limits)
    (lifted :initform '() :accessor render-context-lifted
@@ -69,7 +70,8 @@ function (emitter positional keywords).")
    (blocks :initform '() :accessor render-context-blocks
            :documentation "0.3.0: the block override layers, outermost first;
 each an alist (name . function of the emitter).")
-   (templates :initform (make-hash-table :test 'equal) :reader render-context-templates
+   (templates :initarg :templates :initform (make-hash-table :test 'equal)
+              :reader render-context-templates
               :documentation "0.3.0: templates loaded or compiled from sources
 during this render, by (kind name-or-source syntax emitter-class)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
@@ -92,6 +94,22 @@ variables) for ENV. 0.2.4: LIMITS, a plist, replaces ENV's limits key by key
                                  :limits (if limits-p
                                              (%merge-limits (environment-limits env) limits)
                                              (environment-limits env))))
+
+(defun %child-context (ctx data frame)
+  "0.5.0: the RENDER-CONTEXT of a module imported in CTX's render: DATA and
+FRAME (its view, kept after the import so its macros see it), no block
+overrides; CTX's environment, undefined mode, limits, counters and template
+memo (shared), lifted limits (copied)."
+  (let ((child (make-instance 'render-context
+                              :data data
+                              :environment (render-context-environment ctx)
+                              :undefined (render-context-undefined ctx)
+                              :limits (render-context-limits ctx)
+                              :counters (render-context-counters ctx)
+                              :templates (render-context-templates ctx))))
+    (setf (render-context-frame child) frame
+          (render-context-lifted child) (render-context-lifted ctx))
+    child))
 
 (defun %resolve-mode ()
   (ecase *template-compile-mode*

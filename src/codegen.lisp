@@ -132,6 +132,9 @@ renders the next definition of that block ((:call-super)).")
 (defvar *interpreter-syntax* nil
   "The header :syntax of the template the interpreter is running.")
 
+(defvar *interpreter-macros* '()
+  "The macros of the template the interpreter is running: ((name params . body)…).")
+
 (defun %snapshot-frame (ctx names values)
   "Generated code: a frame binding the visible template variables NAMES to
 VALUES (the unset marker left out), its parent CTX's frame."
@@ -201,34 +204,128 @@ emitter CLASS, or NIL when the loader has none. Memoized for the render."
                                                   (and (null (environment-syntax env))
                                                        syntax))))))))))
 
+(defun %find-included (ctx name-value syntax class ignore-missing continue-report)
+  "The TEMPLATE of an :include's (0.5.0: or :import's) NAME-VALUE, compiled
+for the emitter CLASS, or NIL: missing with IGNORE-MISSING, or CONTINUE
+(reported as CONTINUE-REPORT) from TEMPLATE-NOT-FOUND, whose USE-VALUE
+compiles a source in its place."
+  (let ((names (%template-names name-value)))
+    (or (loop for name in names
+              thereis (%load-template ctx name syntax class))
+        (and (not ignore-missing)
+             (restart-case (%signal 'template-not-found
+                                    :name (or (first names) (template-string name-value)))
+               (use-value (source)
+                 :report "Use a template source instead."
+                 :interactive (lambda ()
+                                (format *query-io* "Template source: ")
+                                (force-output *query-io*)
+                                (list (read *query-io*)))
+                 (compile-template source
+                                   :env (render-context-environment ctx)
+                                   :name (first names) :emitter class
+                                   :syntax (and (stringp source)
+                                                (null (environment-syntax
+                                                       (render-context-environment ctx)))
+                                                syntax)))
+               (continue ()
+                 :report (lambda (s) (write-string continue-report s))
+                 nil))))))
+
 (defun %include (ctx emitter name-value frame layer ignore-missing syntax)
   "(:include …), both modes. SYNTAX: the including template's header syntax."
-  (let* ((class (class-of emitter))
-         (names (%template-names name-value))
-         (template (loop for name in names
-                         thereis (%load-template ctx name syntax class))))
-    (unless template
-      (when ignore-missing
-        (return-from %include nil))
-      (restart-case (%signal 'template-not-found
-                             :name (or (first names) (template-string name-value)))
-        (use-value (source)
-          :report "Use a template source instead."
-          :interactive (lambda ()
-                         (format *query-io* "Template source: ")
-                         (force-output *query-io*)
-                         (list (read *query-io*)))
-          (setf template (compile-template source
-                                           :env (render-context-environment ctx)
-                                           :name (first names) :emitter class
-                                           :syntax (and (stringp source)
-                                                        (null (environment-syntax
-                                                               (render-context-environment ctx)))
-                                                        syntax))))
-        (continue ()
-          :report "Render nothing for this include."
-          (return-from %include nil))))
-    (%run-included ctx emitter template frame layer)))
+  (let ((template (%find-included ctx name-value syntax (class-of emitter) ignore-missing
+                                  "Render nothing for this include.")))
+    (when template
+      (%run-included ctx emitter template frame layer))
+    nil))
+
+;;; ---- 0.5.0: modules and macro values (ir.lisp header, 0.5.0 ADDITIONS) ----
+
+(defvar *template-module-sink* nil
+  "0.5.0: while %IMPORT starts a module, NIL or a function of the module's
+exports. The first template lambda entered takes it (%TAKE-MODULE-SINK) and
+calls it after its body, so nested includes and imports see NIL.")
+
+(defun %take-module-sink ()
+  (shiftf *template-module-sink* nil))
+
+(defun %module-exports (variables macros)
+  "A module's exports: VARIABLES ((name . value)…, the unset marker left
+out), then MACROS ((name . template-macro)…)."
+  (append (remove '%unset variables :key #'cdr) macros))
+
+(defun %make-macro-value (name function)
+  "A TEMPLATE-MACRO NAME of FUNCTION (emitter positional keywords caller),
+defined by the template being rendered (its name and value syntax)."
+  (make-instance 'template-macro :name name :function function
+                                 :template-name *template-name*
+                                 :value-syntax *template-value-syntax*))
+
+(defun %ensure-macro (value)
+  "VALUE when it is a TEMPLATE-MACRO, else TEMPLATE-RENDER-ERROR: USE-VALUE's
+value, or (CONTINUE) undefined, in its place."
+  (if (typep value 'template-macro)
+      value
+      (%render-error (make-condition 'simple-error
+                                     :format-control "Not a macro: ~S"
+                                     :format-arguments (list value)))))
+
+(defun %invoke-macro (macro emitter positional keywords caller)
+  "Call the TEMPLATE-MACRO MACRO rendering to EMITTER. Errors inside it name
+its template; CALLER (NIL: none) runs with the call site's dynamic state."
+  (let ((site-name *template-name*)
+        (site-value-syntax *template-value-syntax*)
+        (site-macros *interpreter-macros*)
+        (site-syntax *interpreter-syntax*)
+        (site-position *template-position*))
+    (let ((*template-name* (%macro-template-name macro))
+          (*template-value-syntax* (%macro-value-syntax macro))
+          (*template-position* nil))
+      (funcall (%macro-function macro) emitter positional keywords
+               (and caller
+                    (lambda (e p k)
+                      (let ((*template-name* site-name)
+                            (*template-value-syntax* site-value-syntax)
+                            (*interpreter-macros* site-macros)
+                            (*interpreter-syntax* site-syntax)
+                            (*template-position* site-position))
+                        (funcall caller e p k)))))))
+  nil)
+
+(defun %call-macro-value (value emitter positional keywords caller)
+  "(:call EXPR …), both modes: VALUE (EXPR's) called; not a macro: nothing."
+  (let ((macro (%ensure-macro value)))
+    (when (typep macro 'template-macro)
+      (%invoke-macro macro emitter positional keywords caller)))
+  nil)
+
+(defun %macro-value-capture (value emitter function)
+  "(:call-expr EXPR …), both modes: the capture of (FUNCTION macro
+capture-emitter); VALUE not a macro: the restart's value (CONTINUE: undefined)."
+  (let ((macro (%ensure-macro value)))
+    (if (typep macro 'template-macro)
+        (%capture emitter (lambda (ce) (funcall function macro ce)))
+        macro)))
+
+(defun %import (ctx emitter name-value with-context frame syntax)
+  "(:import NAME :with-context WITH-CONTEXT), both modes: a TEMPLATE-MODULE.
+The body renders into a capture emitter of EMITTER in a child context: with
+context it sees FRAME and the render data, else neither. Not found:
+TEMPLATE-NOT-FOUND, CONTINUE gives undefined."
+  (let* ((capture (emitter-capture-emitter (or emitter (make-instance 'text-emitter))))
+         (template (%find-included ctx name-value syntax (class-of capture) nil
+                                   "Treat the import as undefined.")))
+    (if (null template)
+        (%undefined-value (first (%template-names name-value)))
+        (let ((child (%child-context ctx (and with-context (render-context-data ctx))
+                                     (and with-context frame)))
+              (exports '()))
+          (let ((*template-module-sink* (lambda (e) (setf exports e))))
+            (%run-included child capture template (render-context-frame child) nil))
+          (make-instance 'template-module :name (template-name template)
+                                          :output (emitter-capture-result capture)
+                                          :exports exports)))))
 
 (defun %render-source (ctx emitter source syntax frame)
   "(:render-source …), both modes: SOURCE compiled with SYNTAX (NIL: the
@@ -626,17 +723,24 @@ template's value syntax."
              (,fn ,(%gen-expr iter g) 1 ,(gcx-emitter g)))
           (funcall run (%gen-expr iter g) 1)))))
 
-(defun %gen-call (a g emitter)
+(defun %gen-call (a g emitter &optional macro)
   "A macro call (:call, or the call inside :call-expr) rendering to the
-variable EMITTER."
+variable EMITTER. 0.5.0: NAME an expression: its value is called
+(%CALL-MACRO-VALUE), or MACRO, a variable holding it already checked."
   (destructuring-bind (name args &key caller caller-params) a
-    (let ((fn (cdr (assoc name (gcx-macros g) :test #'string=))))
+    (let ((fn (and (stringp name) (cdr (assoc name (gcx-macros g) :test #'string=)))))
       (multiple-value-bind (positional keywords) (%split-call-args args)
         (let ((pos `(list ,@(mapcar (lambda (e) (%gen-expr e g)) positional)))
               (kws `(list ,@(loop for (n e) in keywords
                                   collect `(cons ',n ,(%gen-expr e g))))))
-          (cond (fn `(,fn ,emitter ,pos ,kws
-                          ,(and caller (%gen-caller caller caller-params g))))
+          (cond ((consp name)
+                 (let ((caller-form (and caller (%gen-caller caller caller-params g))))
+                   (if macro
+                       `(%invoke-macro ,macro ,emitter ,pos ,kws ,caller-form)
+                       `(%call-macro-value ,(%gen-expr name g) ,emitter ,pos ,kws
+                                           ,caller-form))))
+                (fn `(,fn ,emitter ,pos ,kws
+                      ,(and caller (%gen-caller caller caller-params g))))
                 ((string= name "caller") `(%call-caller ,(gcx-caller g) ,emitter ,pos ,kws))
                 (t `(%no-macro ,name))))))))
 
@@ -786,26 +890,42 @@ DEFAULT (generated code) runs only when NAME is unbound."
                       `(%capture ,(gcx-emitter g)
                                  (lambda (,ce) (declare (ignorable ,ce))
                                    ,(%gen-frame '() a (%gcx-copy g :emitter ce :proto nil)))))) ; 0.2.2: keeps brk / cont
-          (:call-expr (if (or (assoc (first a) (gcx-macros g) :test #'string=)
-                              (string= (first a) "caller"))
-                          (let ((ce (gensym "CAPTURE")))
-                            `(%capture ,(gcx-emitter g)
-                                       (lambda (,ce) ,(%gen-call a g ce))))
-                          `(%no-macro ,(first a))))
+          (:call-expr (let ((name (first a)))
+                        (cond ((consp name) ; 0.5.0: a callee expression
+                               (let ((m (gensym "MACRO")) (ce (gensym "CAPTURE")))
+                                 `(%macro-value-capture ,(ge name) ,(gcx-emitter g)
+                                                        (lambda (,m ,ce)
+                                                          ,(%gen-call a g ce m)))))
+                              ((or (assoc name (gcx-macros g) :test #'string=)
+                                   (string= name "caller"))
+                               (let ((ce (gensym "CAPTURE")))
+                                 `(%capture ,(gcx-emitter g)
+                                            (lambda (,ce) ,(%gen-call a g ce)))))
+                              (t `(%no-macro ,name)))))
           (:recurse (let ((v (gensym "ITERABLE")) (ce (gensym "CAPTURE"))
                           (rec (gcx-rec g)))
                       `(let ((,v ,(ge (first a))))
                          (%recurse ,ctx ,(gcx-emitter g)
                                    (lambda (,ce) (,(car rec) ,v (1+ ,(cdr rec)) ,ce))))))
-          (:data `(render-context-data ,ctx)))))))
+          (:data `(render-context-data ,ctx))
+          ;; 0.5.0 (ir.lisp header: 0.5.0 ADDITIONS)
+          (:import (destructuring-bind (name &key with-context) a
+                     `(%import ,ctx ,(gcx-emitter g) ,(ge name) ,with-context
+                               ,(and with-context (%gen-snapshot g)) ',(gcx-syntax g))))
+          (:macro (let ((fn (cdr (assoc (first a) (gcx-macros g) :test #'string=))))
+                    (if fn
+                        `(%make-macro-value ',(first a) #',fn)
+                        `(%no-macro ',(first a))))))))))
 
 (defun generate-code (ir emitter-class)
   "The form (lambda (ctx emitter) …) that renders IR (file header). Its
-parameters, like every variable in it, are uninterned symbols."
+parameters, like every variable in it, are uninterned symbols. 0.5.0: run
+as a module (%IMPORT), it hands its exports to the module sink."
   (let ((class (and emitter-class (%check-emitter ir emitter-class))))
     (multiple-value-bind (ops macros syntax) (%template-parts ir)
       (let* ((ctx (make-symbol "CTX"))
              (emitter (make-symbol "EMITTER"))
+             (sink (make-symbol "SINK"))
              (fns (mapcar (lambda (m) (cons (first m) (gensym "MACRO"))) macros))
              (g (make-gcx :proto (and class (%prototype class)) :macros fns
                           :ctx ctx :emitter emitter
@@ -817,12 +937,22 @@ parameters, like every variable in it, are uninterned symbols."
              (top-vars (mapcar (lambda (name) (%sym g name)) top)))
         `(lambda (,ctx ,emitter)
            (declare (ignorable ,ctx ,emitter))
-           (let ((*template-value-syntax* (%syntax-object ',syntax)))
+           (let ((*template-value-syntax* (%syntax-object ',syntax))
+                 (,sink (%take-module-sink)))
              (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
                (declare (ignorable ,@top-vars))
                (labels ,(mapcar (lambda (m) (%gen-macro m top-g)) macros)
                  (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
                  ,@(%gen-ops ops top-g)
+                 (when ,sink
+                   (funcall ,sink
+                            (%module-exports
+                             (list ,@(loop for name in top
+                                           for var in top-vars
+                                           collect `(cons ',name ,var)))
+                             (list ,@(loop for (name . fn) in fns
+                                           collect `(cons ',name
+                                                          (%make-macro-value ',name #',fn)))))))
                  nil))))))))
 
 ;;; ---- The interpreter: walks the IR with the same runtime ----
@@ -832,15 +962,14 @@ parameters, like every variable in it, are uninterned symbols."
 ;;; frame has its call site's frame as parent, each level of a recursive
 ;;; :for starts from the frame at the :for.
 
-(defvar *interpreter-macros* '()
-  "The macros of the template the interpreter is running: ((name params . body)…).")
-
 (defun %interpreter (ir)
   "A (lambda (ctx emitter)) that interprets the validated IR. 0.3.0: the
-template body's frame has CTX's frame as parent (an :include's view)."
+template body's frame has CTX's frame as parent (an :include's view). 0.5.0:
+run as a module (%IMPORT), it hands its exports to the module sink."
   (multiple-value-bind (ops macros syntax) (%template-parts ir)
     (lambda (ctx emitter)
-      (let ((*interpreter-macros* macros)
+      (let ((sink (%take-module-sink))
+            (*interpreter-macros* macros)
             (*interpreter-syntax* syntax)
             (*template-value-syntax* (%syntax-object syntax))
             (top (%make-frame (render-context-frame ctx))))
@@ -848,7 +977,14 @@ template body's frame has CTX's frame as parent (an :include's view)."
                                   (render-context-top-frame top)
                                   (render-context-caller nil)
                                   (render-context-recurse nil))
-          (%run-ops ops ctx emitter nil)))
+          (%run-ops ops ctx emitter nil)
+          (when sink
+            (funcall sink
+                     (%module-exports
+                      (reverse (%frame-vars top))
+                      (mapcar (lambda (m)
+                                (cons (first m) (%interpreter-macro-value (first m) ctx)))
+                              macros))))))
       nil)))
 
 (defun %run-ops (ops ctx emitter loop)
@@ -994,38 +1130,76 @@ current point: a frame on the call site's chain."
         ;; 0.2.2: a caller body is a loop boundary
         (%run-ops ops ctx emitter nil)))))
 
-(defun %interpret-call (a ctx emitter)
-  "A macro call (:call, or the call inside :call-expr) rendering to EMITTER."
+(defun %interpret-call (a ctx emitter &optional macro)
+  "A macro call (:call, or the call inside :call-expr) rendering to EMITTER.
+0.5.0: NAME an expression: its value is called (%CALL-MACRO-VALUE), or
+MACRO, that value already checked."
   (destructuring-bind (name args &key caller caller-params) a
-    (let ((def (assoc name *interpreter-macros* :test #'string=)))
-      (if (or def (string= name "caller"))
-          (multiple-value-bind (positional keywords) (%split-call-args args)
-            (let ((positional (mapcar (lambda (e) (%eval-expr e ctx emitter)) positional))
-                  (keywords (loop for (n e) in keywords
-                                  collect (cons n (%eval-expr e ctx emitter)))))
-              (if def
-                  (let ((caller-fn (and caller
-                                        (%interpret-caller caller caller-params ctx))))
-                    (%with-recursion
-                     ctx
-                     (lambda ()
-                       (%with-context-slots
-                           (ctx (render-context-frame
-                                 (%make-frame (render-context-top-frame ctx)))
-                                (render-context-caller caller-fn)
-                                (render-context-recurse nil))
-                         (%interpret-params (second def) positional keywords ctx emitter)
-                         (%run-ops (cddr def) ctx emitter nil))))
-                    nil)
-                  (%call-caller (render-context-caller ctx) emitter positional keywords))))
+    (let ((def (and (stringp name) (assoc name *interpreter-macros* :test #'string=))))
+      (if (or (consp name) def (string= name "caller"))
+          (let ((callee (and (consp name) (null macro) (%eval-expr name ctx emitter))))
+            (multiple-value-bind (positional keywords) (%split-call-args args)
+              (let* ((positional (mapcar (lambda (e) (%eval-expr e ctx emitter)) positional))
+                     (keywords (loop for (n e) in keywords
+                                     collect (cons n (%eval-expr e ctx emitter))))
+                     (caller-fn (and caller (or (consp name) def)
+                                     (%interpret-caller caller caller-params ctx))))
+                (cond (macro (%invoke-macro macro emitter positional keywords caller-fn))
+                      ((consp name)
+                       (%call-macro-value callee emitter positional keywords caller-fn))
+                      (def (%interpret-macro def ctx (render-context-top-frame ctx)
+                                             positional keywords caller-fn emitter))
+                      (t (%call-caller (render-context-caller ctx) emitter
+                                       positional keywords))))))
           (%no-macro name)))))
 
 (defun %interpret-call-expr (a ctx emitter)
   "(:call-expr …) in the interpreter: the captured output of the call."
-  (if (or (assoc (first a) *interpreter-macros* :test #'string=)
-          (string= (first a) "caller"))
-      (%capture emitter (lambda (ce) (%interpret-call a ctx ce)))
-      (%no-macro (first a))))
+  (let ((name (first a)))
+    (cond ((consp name)                 ; 0.5.0: a callee expression
+           (%macro-value-capture (%eval-expr name ctx emitter) emitter
+                                 (lambda (macro ce) (%interpret-call a ctx ce macro))))
+          ((or (assoc name *interpreter-macros* :test #'string=)
+               (string= name "caller"))
+           (%capture emitter (lambda (ce) (%interpret-call a ctx ce))))
+          (t (%no-macro name)))))
+
+(defun %interpret-macro (def ctx top positional keywords caller emitter)
+  "Run the macro DEF ((name params . body)) of the running template into
+EMITTER: a frame on TOP (that template's top-level frame), CALLER (NIL or a
+function (emitter positional keywords)), one :recursion level deeper."
+  (%with-recursion
+   ctx
+   (lambda ()
+     (%with-context-slots (ctx (render-context-frame (%make-frame top))
+                               (render-context-top-frame top)
+                               (render-context-caller caller)
+                               (render-context-recurse nil))
+       (%interpret-params (second def) positional keywords ctx emitter)
+       (%run-ops (cddr def) ctx emitter nil))))
+  nil)
+
+(defun %interpreter-macro-value (name ctx)
+  "0.5.0: (:macro NAME) in the interpreter: a TEMPLATE-MACRO closing over
+CTX, the running template's top-level frame and macros."
+  (let ((def (assoc name *interpreter-macros* :test #'string=)))
+    (if def
+        (let ((macros *interpreter-macros*)
+              (syntax *interpreter-syntax*)
+              (top (render-context-top-frame ctx)))
+          (%make-macro-value name
+                             (lambda (emitter positional keywords caller)
+                               (let ((*interpreter-macros* macros)
+                                     (*interpreter-syntax* syntax))
+                                 (%interpret-macro def ctx top positional keywords
+                                                   caller emitter)))))
+        (%no-macro name))))
+
+(defun %interpret-import (a ctx emitter)
+  "0.5.0: (:import NAME :with-context WITH-CONTEXT) in the interpreter."
+  (destructuring-bind (name &key with-context) a
+    (%import ctx emitter (%eval-expr name ctx emitter) with-context
+             (render-context-frame ctx) *interpreter-syntax*)))
 
 (defun %run-attrs (attrs ctx emitter)
   "The attribute alist of an :element (interpreter)."

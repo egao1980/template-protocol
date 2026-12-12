@@ -526,3 +526,44 @@ TEMPLATE-RENDER-ERROR."
   (if *template-variable-reader*
       (funcall *template-variable-reader* name)
       (%render-error nil (format nil "TEMPLATE-VARIABLE ~S outside a render" name))))
+
+;;; ---- 0.5.0: macro values and modules (ir.lisp header, 0.5.0 ADDITIONS) ----
+
+(defclass template-macro ()
+  ((name :initarg :name :reader template-macro-name)
+   (function :initarg :function :reader %macro-function
+             :documentation "(lambda (emitter positional keywords caller)).")
+   (template-name :initarg :template-name :initform nil :reader %macro-template-name
+                  :documentation "The name of the template that defines it.")
+   (value-syntax :initarg :value-syntax :initform nil :reader %macro-value-syntax
+                 :documentation "That template's syntax object (0.4.0)."))
+  (:documentation "0.5.0: a macro as a value, (:macro NAME) or a module
+export. Callable from templates; closes over its template's top-level frame."))
+
+(defmethod print-object ((m template-macro) stream)
+  (print-unreadable-object (m stream :type t)
+    (prin1 (template-macro-name m) stream)))
+
+(defclass template-module ()
+  ((name :initarg :name :initform nil :reader %module-name)
+   (output :initarg :output :initform "" :reader %module-output
+           :documentation "The captured output of the module's body.")
+   (exports :initarg :exports :initform '() :reader %module-exports-alist
+            :documentation "((name . value)…): top-level :set names, then macros."))
+  (:documentation "0.5.0: the value of (:import …)."))
+
+(defmethod print-object ((m template-module) stream)
+  (print-unreadable-object (m stream :type t)
+    (prin1 (%module-name m) stream)))
+
+(defun %private-name-p (key)
+  (and (stringp key) (plusp (length key)) (char= (char key 0) #\_)))
+
+(defmethod template-get ((object template-module) key)
+  "0.5.0: an export of the module; names starting with _ are private."
+  (let ((cell (and (stringp key) (not (%private-name-p key))
+                   (assoc key (%module-exports-alist object) :test #'string=))))
+    (if cell (values (cdr cell) t) (%missing key))))
+
+(defmethod template-string ((value template-module))
+  (template-string (%module-output value)))

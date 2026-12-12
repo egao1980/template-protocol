@@ -417,7 +417,10 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
                         (recurse (render-context-recurse ctx)))
                     (%recurse ctx emitter
                               (lambda (ce) (funcall recurse iterable ce)))))
-        (:data (render-context-data ctx))))))
+        (:data (render-context-data ctx))
+        ;; 0.5.0 (ir.lisp header, 0.5.0 ADDITIONS); the runtime is in codegen.lisp
+        (:import (%interpret-import a ctx emitter))
+        (:macro (%interpreter-macro-value (first a) ctx))))))
 
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a

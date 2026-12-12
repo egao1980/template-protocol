@@ -332,6 +332,70 @@
 ;;;   Front ends specialise SYNTAX on their class (Mustache: true / false).
 
 
+;;; ===================== 0.5.0 ADDITIONS (normative) =====================
+;;;
+;;; Macros as values, imported templates (modules), callees that are
+;;; expressions, an :extends that is an expression (template-protocol#20).
+;;; Jinja import, from ... import, with context, {% set m = macro %},
+;;; {% extends expr %}.
+;;;
+;;; NEW EXPRESSION FORMS
+;;;   (:import NAME &key with-context)
+;;;                 A module: the template NAME (evaluated as :include's: a
+;;;                 string, or a sequence, the first the loader has),
+;;;                 compiled in the render's environment and validated with
+;;;                 its profile, its body run once into a capture emitter of
+;;;                 the active emitter (nothing reaches the importer's
+;;;                 output). Value: a TEMPLATE-MODULE. WITH-CONTEXT T: the
+;;;                 body and its macros see the variables visible at the
+;;;                 :import (values then), then the render data, as an
+;;;                 :include does; NIL (default): neither. :include-depth
+;;;                 counts nested imports. Missing: TEMPLATE-NOT-FOUND,
+;;;                 USE-VALUE a source, CONTINUE the value is undefined.
+;;;   (:macro NAME)
+;;;                 The macro NAME of this template's :macros header as a
+;;;                 TEMPLATE-MACRO. It closes over the top-level frame, as
+;;;                 (:call NAME ...) does. Unknown NAME:
+;;;                 TEMPLATE-RENDER-ERROR when evaluated.
+;;;
+;;; CALLEE EXPRESSIONS
+;;;   (:call NAME (ARG...) ...), (:call-expr NAME (ARG...) ...): NAME is a
+;;;   string (unchanged: a macro of this template or "caller") or an
+;;;   expression form, evaluated at render time. Its value must be a
+;;;   TEMPLATE-MACRO; the call then works as a static one (arguments,
+;;;   defaults, :caller / :caller-params, active or captured output,
+;;;   :recursion counted). Any other value, undefined included:
+;;;   TEMPLATE-RENDER-ERROR, USE-VALUE a value in its place, CONTINUE
+;;;   nothing (:call) or undefined (:call-expr). :call-expr evaluates its
+;;;   callee only when the form is evaluated.
+;;;
+;;; MODULES. TEMPLATE-STRING of a module is its body's captured output.
+;;; TEMPLATE-GET on it gives its exports: the names :set in its body's
+;;; top-level frame (values at the end of the body) and every header macro
+;;; (as TEMPLATE-MACRO values). Names starting with _ are private. A
+;;; missing name reads as for any mapping. A module's macros close over the
+;;; module's top-level frame and view; errors inside them name the
+;;; imported template; a caller body passed to one sees its call site.
+;;;
+;;; :EXTENDS EXPRESSION. The header :extends is a string or an expression
+;;; form, evaluated at render time against the render data (top-level :set
+;;; names are not visible). The template renders as
+;;; (:include EXTENDS :blocks ...) as before.
+;;;
+;;; DATA MODEL. TEMPLATE-MACRO (reader TEMPLATE-MACRO-NAME) and
+;;; TEMPLATE-MODULE are exported classes, truthy heap values (:set, macro
+;;; arguments and loop variables carry them). Only TEMPLATE-MACRO values
+;;; are callable from templates.
+;;;
+;;; VALIDATION. (:import ...) takes one name expression and only
+;;; :with-context (T or NIL). (:macro ...) takes one string. A callee is a
+;;; string or an expression form; :extends likewise; anything else is
+;;; TEMPLATE-SYNTAX-ERROR. The profile is asked kind "op" with "import"
+;;; and "macro"; callee and :extends expressions are checked as any
+;;; expression. The built-in profiles permit both. TEMPLATE-TEXT-ONLY-P
+;;; counts imports (inside :value) and callee calls as text.
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -361,8 +425,9 @@
 
 (defparameter +expression-forms+
   '(:var :get :slice :op :neg :not :and :or :cond :filter :test :method :global
-    :list :dict :lisp :capture :call-expr :recurse :data)
-  "Expression form heads. :capture, :call-expr and :recurse are 0.2.0; :data 0.3.0.")
+    :list :dict :lisp :capture :call-expr :recurse :data :import :macro)
+  "Expression form heads. :capture, :call-expr and :recurse are 0.2.0; :data
+0.3.0; :import and :macro 0.5.0.")
 
 (defparameter +operators+
   '("+" "-" "*" "/" "//" "%" "**" "~" "==" "!=" "<" "<=" ">" ">=" "in"))
@@ -598,7 +663,10 @@ body (:call-super allowed) and a loop and recursion boundary."
 caller-params. :caller-params only together with :caller."
   (%arity args 2 nil what)
   (destructuring-bind (name call-args &rest options) args
-    (%need-string name (format nil "a ~A name" what))
+    (setf name (cond ((stringp name) name) ; 0.5.0: or a callee expression
+                     ((consp name) (%v-expr name cx))
+                     (t (%syntax "a ~A name must be a string or an expression form, got ~S"
+                                 what name))))
     (%plist-check options '(:caller :caller-params) what)
     (when (and (loop for (k nil) on options by #'cddr thereis (eq k :caller-params))
                (not (loop for (k nil) on options by #'cddr thereis (eq k :caller))))
@@ -752,7 +820,18 @@ caller-params. :caller-params only together with :caller."
        (unless (vcx-recursive cx)
          (%syntax "(:recurse …) is allowed only inside a :recursive :for (no macro between)"))
        (exprs args))
-      (:data (%arity args 0 0 ":data") args))))
+      (:data (%arity args 0 0 ":data") args)
+      ;; 0.5.0 (file header, 0.5.0 ADDITIONS)
+      (:import (unless (member (length args) '(1 3))
+                 (%syntax ":import takes NAME [:with-context T-OR-NIL], got ~S" args))
+               (%plist-check (rest args) '(:with-context) ":import")
+               (unless (member (getf (rest args) :with-context) '(t nil))
+                 (%syntax ":import :with-context must be T or NIL, got ~S"
+                          (getf (rest args) :with-context)))
+               (cons (%v-expr (first args) cx) (rest args)))
+      (:macro (%arity args 1 1 ":macro")
+              (%need-string (first args) "a :macro name")
+              args))))
 
 (defun %v-params (params what cx)
   (unless (%proper-list-p params)
@@ -783,7 +862,9 @@ caller-params. :caller-params only together with :caller."
                   collect k
                   collect (ecase k
                             (:params (%v-params v ":params" cx))
-                            (:extends (%need-string v ":extends"))
+                            (:extends (cond ((stringp v) v) ; 0.5.0: or an expression form
+                                            ((consp v) (%v-expr v cx))
+                                            (t (%syntax ":extends must be a string or an expression form, got ~S" v))))
                             (:macros
                              (unless (%proper-list-p v)
                                (%syntax ":macros must be a list, got ~S" v))
@@ -850,7 +931,7 @@ inside expressions; 0.3.0 :indent bodies and the :blocks of :include."
                  (:capture (ops (rest (%strip-at x))))
                  (:call-expr
                   (let ((core (%strip-at x)))
-                    (mapc #'expr (third core))
+                    (expr (second core)) (mapc #'expr (third core))
                     (when (and (%proper-list-p (cdddr core)) (evenp (length (cdddr core))))
                       (ops (getf (cdddr core) :caller)))))
                  (t (mapc #'expr x)))))
@@ -863,7 +944,7 @@ inside expressions; 0.3.0 :indent bodies and the :blocks of :include."
                    (:element (expr (third core)))
                    ((:for :let :indent :include) (expr (second core)))
                    (:if (expr (second core)))
-                   (:call (expr (third core)))
+                   (:call (expr (second core)) (expr (third core)))
                    (:block nil)
                    (t (expr (rest core))))
                  (case (car core)
@@ -892,13 +973,15 @@ inside expressions; 0.3.0 :indent bodies and the :blocks of :include."
 (defun template-text-only-p (ir)
   "True when IR (a :template form or a list of ops) has no :element op
 anywhere (body, macros, blocks, :if / :for branches) and at least one :text,
-:value, or (0.3.0) :include or :render-source op: the output of a
-plain-text front end. Builder emitters refuse it."
+:value, or (0.3.0) :include or :render-source op, or (0.5.0) a :call of a
+callee expression: the output of a plain-text front end. Builder emitters
+refuse it."
   (let ((element nil) (text nil))
     (%map-ops (lambda (op)
                 (case (car op)
                   (:element (setf element t))
-                  ((:text :value :include :render-source) (setf text t))))
+                  ((:text :value :include :render-source) (setf text t))
+                  (:call (unless (stringp (second op)) (setf text t)))))
               ir)
     (and text (not element))))
 
