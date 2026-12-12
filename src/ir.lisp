@@ -218,6 +218,82 @@
 ;;; :call-expr) and of :recurse levels together. :output-size counts every
 ;;; character passed to EMIT-TEXT / EMIT-VALUE, inside captures too, and
 ;;; again when a captured value is written by (:value …).
+;;;
+;;; ===================== 0.3.0 ADDITIONS (normative) =====================
+;;;
+;;; Other templates at render time: by name through the environment's
+;;; loader (loader.lisp), or from a source string. Front ends use them for
+;;; Jinja include / extends, Mustache partials, parents and lambdas,
+;;; Handlebars partials.
+;;;
+;;; NEW OPS
+;;;   (:include NAME &key ignore-missing blocks)
+;;;                 NAME an expression, evaluated at render time: a string,
+;;;                 or a sequence of strings (the first one the loader has).
+;;;                 Undefined, :none or NIL names nothing. The template comes
+;;;                 from the render's environment's loader
+;;;                 (TEMPLATE-LOADER-SOURCE) and is compiled in that
+;;;                 environment (its profile and registries; COMPILE-TEMPLATE's
+;;;                 cache) for the class of the active emitter, with the
+;;;                 loader's syntax, else the environment's, else the
+;;;                 including template's header :syntax. It renders into the
+;;;                 active emitter. Not found: TEMPLATE-NOT-FOUND (USE-VALUE a
+;;;                 source, CONTINUE renders nothing), or nothing at all with
+;;;                 :ignore-missing T.
+;;;                 SCOPE: the included template sees the variables visible
+;;;                 at the :include (frames, values at that moment), then the
+;;;                 render data; it cannot assign them. Macros are not shared.
+;;;                 :blocks ((BLOCK-NAME . OPS)...) are block overrides for
+;;;                 the render of the included template (BLOCKS below).
+;;;                 :include-depth (a limits key) counts the nesting of
+;;;                 :include and :render-source.
+;;;   (:indent PREFIX . BODY)
+;;;                 PREFIX an expression (its TEMPLATE-STRING). BODY renders
+;;;                 with PREFIX written at the start of every output line:
+;;;                 before BODY's first event, and after each newline that a
+;;;                 TEXT event writes, except a newline that ends BODY's
+;;;                 output. Newlines inside values start no prefix (Mustache
+;;;                 standalone partial indentation). Not a frame (as :if).
+;;;                 Captures inside BODY are not prefixed.
+;;;   (:render-source SOURCE &key syntax)
+;;;                 SOURCE an expression: a template source (a string; IR is
+;;;                 taken too). Compiled at render time in the render's
+;;;                 environment (validated with its profile, cached as by
+;;;                 COMPILE-TEMPLATE and per render) with SYNTAX, then
+;;;                 rendered like an :include of it (same SCOPE, no blocks).
+;;;                 SYNTAX a keyword literal or an expression giving a syntax
+;;;                 designator (a keyword or a TEMPLATE-SYNTAX instance, e.g.
+;;;                 one carrying Mustache delimiters; return the same object
+;;;                 for the same options so the cache hits). Default: the
+;;;                 template's header :syntax, else the environment's.
+;;;                 Mustache lambdas.
+;;;
+;;; NEW EXPRESSION FORM
+;;;   (:data)       The render data itself, whatever it is (RENDER-TEMPLATE
+;;;                 takes any value: a mapping, a string, a number...).
+;;;                 Mustache's root context; (:var NAME) still looks NAME up
+;;;                 in it (a non-mapping has no names).
+;;;
+;;; BLOCKS. (:block NAME . BODY) now renders the first definition of NAME
+;;; in the override layers of the render, outermost first, else BODY. Each
+;;; :include with :blocks adds a layer inside those already active for the
+;;; included render (so a caller's overrides win over the ones its callee
+;;; passes on: Mustache multi-level parents, Jinja extends). An override
+;;; body renders at the block's site: it sees the variables visible there
+;;; (as an :include does), not those around its :include; it is a frame,
+;;; a loop boundary and may hold (:call-super), which renders the next
+;;; definition of the block (the next layer's, finally BODY). Blocks inside
+;;; an override body resolve through all layers again.
+;;; :extends (header): the template renders as
+;;;   (:include EXTENDS :blocks ((NAME . BODY)...)) of every :block in its
+;;; body (at any depth); the rest of the body does not render.
+;;;
+;;; VALIDATION. The profile is asked with kind "op" and the names
+;;; "include", "indent", "render-source", "data"; the built-in profiles
+;;; permit them. An :untrusted template reaches only the templates its
+;;; environment's loader offers; whatever it includes or renders from a
+;;; source is validated with the same profile. TEMPLATE-TEXT-ONLY-P counts
+;;; :include and :render-source as text.
 
 
 ;;; ---- Dynamic state shared by the validator, generated code and the
@@ -243,14 +319,14 @@
 
 (defparameter +ops+
   '(:text :value :element :attr :if :for :break :continue :let :call :block
-    :call-super :raise :set :set-attr)
+    :call-super :raise :set :set-attr :include :indent :render-source)
   "Op heads. :attr is an op only inside an :element's attribute list.
-:set and :set-attr are 0.2.0.")
+:set and :set-attr are 0.2.0; :include, :indent and :render-source 0.3.0.")
 
 (defparameter +expression-forms+
   '(:var :get :slice :op :neg :not :and :or :cond :filter :test :method :global
-    :list :dict :lisp :capture :call-expr :recurse)
-  "Expression form heads. :capture, :call-expr and :recurse are 0.2.0.")
+    :list :dict :lisp :capture :call-expr :recurse :data)
+  "Expression form heads. :capture, :call-expr and :recurse are 0.2.0; :data 0.3.0.")
 
 (defparameter +operators+
   '("+" "-" "*" "/" "//" "%" "**" "~" "==" "!=" "<" "<=" ">" ">=" "in"))
@@ -443,7 +519,43 @@ VAR bound to the replacement."
     (:set-attr (%arity args 3 3 ":set-attr")
      (list (%v-expr (first args) cx)
            (%need-string (second args) "a :set-attr attribute name")
-           (%v-expr (third args) cx)))))
+           (%v-expr (third args) cx)))
+    (:include (%arity args 1 nil ":include")
+              (destructuring-bind (name &rest options) args
+                (%plist-check options '(:ignore-missing :blocks) ":include")
+                (unless (member (getf options :ignore-missing) '(t nil))
+                  (%syntax ":include :ignore-missing must be T or NIL, got ~S"
+                           (getf options :ignore-missing)))
+                (list* (%v-expr name cx)
+                       (loop for (k v) on options by #'cddr
+                             collect k
+                             collect (ecase k
+                                       (:ignore-missing v)
+                                       (:blocks (%v-overrides v cx)))))))
+    (:indent (%arity args 1 nil ":indent")
+             (cons (%v-expr (first args) cx) (%v-ops (rest args) cx)))
+    (:render-source (%arity args 1 nil ":render-source")
+                    (destructuring-bind (source &rest options) args
+                      (%plist-check options '(:syntax) ":render-source")
+                      (list* (%v-expr source cx)
+                             (loop for (k v) on options by #'cddr
+                                   collect k
+                                   collect (if (or (null v)
+                                                   (and (keywordp v) (not (member v '(:true :false :none)))))
+                                               v
+                                               (%v-expr v cx))))))))
+
+(defun %v-overrides (blocks cx)
+  "0.3.0: the :blocks of an :include, ((NAME . OPS)...). Each body is a block
+body (:call-super allowed) and a loop and recursion boundary."
+  (unless (%proper-list-p blocks)
+    (%syntax ":include :blocks must be a list, got ~S" blocks))
+  (mapcar (lambda (b)
+            (unless (and (consp b) (stringp (car b)) (%proper-list-p (cdr b)))
+              (%syntax "a block override is (NAME . OPS), NAME a string, got ~S" b))
+            (cons (car b)
+                  (%v-ops (cdr b) (%vcx-with cx :in-for nil :recursive nil :in-block t))))
+          blocks))
 
 (defun %v-call (what args cx)
   "The arguments of :call and :call-expr: NAME (ARG...) &key caller
@@ -596,7 +708,8 @@ caller-params. :caller-params only together with :caller."
       (:recurse (%arity args 1 1 ":recurse")
        (unless (vcx-recursive cx)
          (%syntax "(:recurse …) is allowed only inside a :recursive :for (no macro between)"))
-       (exprs args)))))
+       (exprs args))
+      (:data (%arity args 0 0 ":data") args))))
 
 (defun %v-params (params what cx)
   (unless (%proper-list-p params)
@@ -682,7 +795,7 @@ the expression (maybe replaced)."
   "Call FN on every op of IR (a :template form or a list of ops): body,
 macros, :if / :for branches, :let / :block / :element bodies, :caller, and
 0.2.0 the bodies of :capture forms and the :caller of :call-expr forms
-inside expressions."
+inside expressions; 0.3.0 :indent bodies and the :blocks of :include."
   (labels ((ops (list)
              (when (%proper-list-p list)
                (dolist (op list) (one op))))
@@ -705,7 +818,7 @@ inside expressions."
                  ;; The expression parts (bodies are walked below).
                  (case (car core)
                    (:element (expr (third core)))
-                   ((:for :let) (expr (second core)))
+                   ((:for :let :indent :include) (expr (second core)))
                    (:if (expr (second core)))
                    (:call (expr (third core)))
                    (:block nil)
@@ -714,9 +827,15 @@ inside expressions."
                    (:element (ops (cdddr core)))
                    (:if (ops (third core)) (ops (fourth core)))
                    (:for (ops (third core))
-                    (when (%proper-list-p (cdddr core))
-                      (ops (getf (cdddr core) :else))))
-                   ((:let :block) (ops (cddr core)))
+                         (when (%proper-list-p (cdddr core))
+                           (ops (getf (cdddr core) :else))))
+                   ((:let :block :indent) (ops (cddr core)))
+                   (:include
+                    (let ((options (cddr core)))
+                      (when (and (%proper-list-p options) (evenp (length options))
+                                 (%proper-list-p (getf options :blocks)))
+                        (dolist (b (getf options :blocks))
+                          (when (consp b) (ops (cdr b)))))))
                    (:call (when (%proper-list-p (cdddr core))
                             (ops (getf (cdddr core) :caller)))))))))
     (cond ((and (consp ir) (eq (car ir) :template) (%proper-list-p ir))
@@ -729,13 +848,14 @@ inside expressions."
 
 (defun template-text-only-p (ir)
   "True when IR (a :template form or a list of ops) has no :element op
-anywhere (body, macros, blocks, :if / :for branches) and at least one :text or
-:value op: the output of a plain-text front end. Builder emitters refuse it."
+anywhere (body, macros, blocks, :if / :for branches) and at least one :text,
+:value, or (0.3.0) :include or :render-source op: the output of a
+plain-text front end. Builder emitters refuse it."
   (let ((element nil) (text nil))
     (%map-ops (lambda (op)
                 (case (car op)
                   (:element (setf element t))
-                  ((:text :value) (setf text t))))
+                  ((:text :value :include :render-source) (setf text t))))
               ir)
     (and text (not element))))
 

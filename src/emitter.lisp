@@ -135,6 +135,71 @@ not escape again (T2: html-protocol's safe-html).")
 
 ;;; Emitter registry (given).
 
+;;; ---- 0.3.0: line prefixes ((:indent …), ir.lisp header) ----
+;;;
+;;; A LINE-PREFIX-EMITTER passes every event to TARGET and writes PREFIX (as
+;;; text) before the first event and after each newline of a text event,
+;;; except a newline that ends the output: that one only makes the prefix
+;;; pending for the next event. Values are passed on unchanged.
+
+(defclass line-prefix-emitter (emitter)
+  ((target :initarg :target :reader line-prefix-emitter-target)
+   (prefix :initarg :prefix :reader line-prefix-emitter-prefix)
+   (context :initarg :context :initform nil
+            :documentation "The RENDER-CONTEXT whose :output-size counts the prefixes.")
+   (pending :initform t :accessor %line-prefix-pending))
+  (:documentation "0.3.0: the emitter of an (:indent PREFIX . BODY)."))
+
+(defun %line-prefix-emitter (ctx target prefix)
+  (make-instance 'line-prefix-emitter :target target :context ctx
+                                      :prefix (template-string prefix)))
+
+(defun %write-prefix (e)
+  (let ((prefix (line-prefix-emitter-prefix e)))
+    (when (plusp (length prefix))
+      (let ((ctx (slot-value e 'context)))
+        (when ctx (%note-text ctx (length prefix))))
+      (emit-text (line-prefix-emitter-target e) prefix))))
+
+(defun %flush-prefix (e)
+  (when (%line-prefix-pending e)
+    (setf (%line-prefix-pending e) nil)
+    (%write-prefix e)))
+
+(defmethod emit-text ((e line-prefix-emitter) string)
+  (let ((n (length string))
+        (target (line-prefix-emitter-target e)))
+    (when (plusp n)
+      (%flush-prefix e)
+      (loop with start = 0
+            for newline = (position #\Newline string :start start)
+            do (cond ((null newline)
+                      (emit-text target (subseq string start))
+                      (return))
+                     (t
+                      (emit-text target (subseq string start (1+ newline)))
+                      (setf start (1+ newline))
+                      (if (< start n)
+                          (%write-prefix e)
+                          (progn (setf (%line-prefix-pending e) t)
+                            (return))))))))
+  nil)
+
+(defmethod emit-value ((e line-prefix-emitter) value position)
+  (%flush-prefix e)
+  (emit-value (line-prefix-emitter-target e) value position))
+
+(defmethod begin-element ((e line-prefix-emitter) tag attrs)
+  (%flush-prefix e)
+  (begin-element (line-prefix-emitter-target e) tag attrs))
+
+(defmethod end-element ((e line-prefix-emitter) tag)
+  (%flush-prefix e)
+  (end-element (line-prefix-emitter-target e) tag))
+
+(defmethod emitter-capture-emitter ((e line-prefix-emitter))
+  (emitter-capture-emitter (line-prefix-emitter-target e)))
+
 (defvar *emitters* (list (cons :text 'text-emitter)))
 
 (defun register-emitter (keyword class)

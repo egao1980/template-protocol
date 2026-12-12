@@ -1,6 +1,6 @@
 (defsystem "template-protocol"
-  :version "0.2.4"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits)"
+  :version "0.3.0"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
@@ -19,6 +19,7 @@
                (:file "data")
                (:file "emitter")
                (:file "environment")
+               (:file "loader")
                (:file "expression")
                (:file "codegen")
                (:file "render")
@@ -33,7 +34,7 @@
   :components ((:file "policy")))
 
 (defsystem "template-protocol/tests"
-  :description "Sealed T0 contract (IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox) and the 0.2.0 IR contract"
+  :description "Sealed T0 contract (IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox), the 0.2.0 IR contract, and 0.3.0 loaders, includes, blocks, :indent, :render-source"
   :depends-on ("template-protocol" "template-protocol/policy"
                (:version "rove" "0.11.1"))
   :pathname "tests"
@@ -64,7 +65,8 @@
                ;; 0.2.2: break / continue out of captures
                (:file "break-capture-test")
                ;; 0.2.3: generic data access, #10, #11, #12
-               (:file "data-gf-test"))
+               (:file "data-gf-test")
+               (:file "include-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

@@ -61,3 +61,11 @@ keyword)."
       :report "Use another syntax."
       :interactive (lambda () (list (eval (read))))
       (find-syntax value))))
+
+(defun find-syntax-by-extension (extension)
+  "0.3.0: the keyword of the syntax registered for the file EXTENSION (a
+string, with or without a leading dot; compared with STRING-EQUAL), or NIL."
+  (let ((extension (string-left-trim "." (string extension))))
+    (car (find-if (lambda (entry)
+                    (member extension (cddr entry) :test #'string-equal))
+                  *syntaxes*))))

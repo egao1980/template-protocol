@@ -2,8 +2,12 @@
 
 ;;; Environments (brief: "API sketch"). Given: the class and its
 ;;; constructor (data only). T0 reads :syntax :profile :emitter :undefined
-;;; :limits and :cache; :loader and the per-environment registries are kept
-;;; for T1 (includes, inheritance, Jinja presets).
+;;; :limits and :cache; 0.3.0 reads :loader (loader.lisp: GET-TEMPLATE and
+;;; (:include …) find templates by name there).
+;;;
+;;; LOADER     NIL (no templates by name) or a loader: anything with a
+;;;            TEMPLATE-LOADER-SOURCE method (MAKE-STRING-LOADER,
+;;;            MAKE-DIRECTORY-LOADER, MAKE-SYSTEM-LOADER, a function)
 ;;;
 ;;; PROFILE    a profile designator (profiles.lisp); default :untrusted
 ;;; UNDEFINED  :lenient (default), :chainable, :strict or (0.2.0) :shallow

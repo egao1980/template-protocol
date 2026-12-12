@@ -15,7 +15,9 @@
 ;;;   Conditions carry NAME.
 ;;; RENDER-TEMPLATE template context &key emitter stream env limits → result
 ;;;   TEMPLATE a TEMPLATE, a symbol naming a DEFTEMPLATE, or anything
-;;;   COMPILE-TEMPLATE takes (compiled with ENV). CONTEXT a mapping or NIL.
+;;;   COMPILE-TEMPLATE takes (compiled with ENV). CONTEXT the render data:
+;;;   0.3.0 any value (a mapping's names are the variables; a string or a
+;;;   number has none, and (:data) reads it whole).
 ;;;   EMITTER an emitter instance, or a designator (instantiated; for a
 ;;;   text emitter with :stream STREAM). Default: the template's emitter
 ;;;   class. Result: (EMITTER-RESULT emitter) — a string for a text emitter
@@ -25,6 +27,8 @@
 ;;;   limits). 0.2.4: LIMITS, a plist, replaces the template's
 ;;;   environment's limits key by key for this render (a NIL value: no
 ;;;   limit for that key); without it the environment's limits apply.
+;;; GET-TEMPLATE name &key env emitter syntax → TEMPLATE (0.3.0)
+;;;   NAME through ENV's loader (loader.lisp), compiled in ENV.
 ;;; RENDER-STRING syntax source context &key emitter env → string
 ;;;   (render-template (compile-template source :syntax syntax :env env
 ;;;    :emitter emitter) context).
@@ -40,11 +44,14 @@
   (:documentation "A compiled template."))
 
 (defclass render-context ()
-  ((data :initarg :data :initform nil :reader render-context-data)
+  ((data :initarg :data :initform nil :reader render-context-data
+         :documentation "The render data: any value (0.3.0); (:data) reads it.")
    (environment :initarg :environment :reader render-context-environment)
    (frame :initform nil :accessor render-context-frame
           :documentation "Interpreter: the innermost %FRAME (ir.lisp header,
-SCOPES). Generated code keeps its scopes lexically and leaves it NIL.")
+SCOPES). Generated code keeps its scopes lexically and leaves it NIL. 0.3.0:
+in an :include, :render-source or block override, the frame of the
+variables seen there (both modes).")
    (top-frame :initform nil :accessor render-context-top-frame
               :documentation "Interpreter: the template body's frame, the
 parent of every macro frame.")
@@ -58,7 +65,13 @@ parent of every macro frame.")
            :documentation "Limits lifted by CONTINUE for the rest of this render.")
    (caller :initform nil :accessor render-context-caller
            :documentation "Interpreter, inside a macro: NIL or the caller, a
-function (emitter positional keywords)."))
+function (emitter positional keywords).")
+   (blocks :initform '() :accessor render-context-blocks
+           :documentation "0.3.0: the block override layers, outermost first;
+each an alist (name . function of the emitter).")
+   (templates :initform (make-hash-table :test 'equal) :reader render-context-templates
+              :documentation "0.3.0: templates loaded or compiled from sources
+during this render, by (kind name-or-source syntax emitter-class)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
 undefined mode, limit counters. One per render."))
 
@@ -71,8 +84,9 @@ undefined mode, limit counters. One per render."))
                   append (list key value))))
 
 (defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
-  "A fresh RENDER-CONTEXT over DATA (a mapping or NIL) for ENV. 0.2.4:
-LIMITS, a plist, replaces ENV's limits key by key (a NIL value: no limit)."
+  "A fresh RENDER-CONTEXT over DATA (0.3.0: any value; a mapping's names are
+variables) for ENV. 0.2.4: LIMITS, a plist, replaces ENV's limits key by key
+(a NIL value: no limit)."
   (make-instance 'render-context :data data :environment env
                                  :undefined (environment-undefined env)
                                  :limits (if limits-p
@@ -168,6 +182,27 @@ STREAM."
           (*entry-exit* nil))
       (funcall function ctx e))
     (emitter-result e)))
+
+(defun get-template (name &key (env *template-environment*) emitter syntax)
+  "0.3.0: the TEMPLATE NAME from ENV's loader (TEMPLATE-LOADER-SOURCE),
+compiled with COMPILE-TEMPLATE in ENV (cached there) for EMITTER, with
+SYNTAX, else the loader's syntax, else ENV's. The loader has no NAME:
+TEMPLATE-NOT-FOUND with USE-VALUE (a source, compiled in its place)."
+  (multiple-value-bind (source loader-syntax)
+      (template-loader-source (environment-loader env) name)
+    (if source
+        (compile-template source :env env :name name :emitter emitter
+                                 :syntax (or syntax loader-syntax))
+        (restart-case (let ((*template-position* nil))
+                        (%signal 'template-not-found :name name))
+          (use-value (source)
+            :report "Use a template source instead."
+            :interactive (lambda ()
+                           (format *query-io* "Template source: ")
+                           (force-output *query-io*)
+                           (list (read *query-io*)))
+            (compile-template source :env env :name name :emitter emitter
+                                     :syntax syntax))))))
 
 (defun render-string (syntax source context &key emitter (env *template-environment*))
   "Compile SOURCE in SYNTAX and render it over CONTEXT (file header)."
