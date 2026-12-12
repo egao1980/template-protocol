@@ -96,12 +96,18 @@ template-protocol/policy or bind logic-protocol:*logic-backend*"
 value (0.2.0), the name that undefined value stands for.")
    (key :initarg :key :initform nil :reader template-error-key
         :documentation "0.2.0: the key of a (:get OBJ KEY) whose OBJ is undefined
-(:shallow and :strict modes); NIL otherwise."))
+(:shallow and :strict modes); NIL otherwise.")
+   (message :initarg :message :initform nil :reader template-error-message
+            :documentation "0.7.0: NIL, or a message in place of the default
+one (a (:call-super) with no parent block: \"there is no parent block
+called 'b'.\")."))
   (:documentation "A name is missing (:strict mode), or (:get …) reaches into an
 undefined value (:shallow and :strict modes, data.lisp).")
   (:report (lambda (c s)
-             (format s "Template~A: ~S is undefined~@[ (getting ~S)~]" (%where c)
-                     (template-error-variable c) (template-error-key c)))))
+             (if (template-error-message c)
+                 (format s "Template~A: ~A" (%where c) (template-error-message c))
+                 (format s "Template~A: ~S is undefined~@[ (getting ~S)~]" (%where c)
+                         (template-error-variable c) (template-error-key c))))))
 
 (define-condition template-render-error (template-error)
   ((message :initarg :message :initform nil :reader template-error-message)

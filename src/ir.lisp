@@ -481,6 +481,60 @@
 ;;; built-in profiles permit it. :block takes only :scoped, once.
 
 
+;;; ===================== 0.7.0 ADDITIONS (normative) =====================
+;;;
+;;; Name lookup a front end selects (template-protocol#30-#32). Defaults
+;;; keep 0.6.0's behaviour except (:call-super) below; Jinja 3.1 reference
+;;; outputs in tests/name-lookup-test.lisp.
+;;;
+;;; HIDDEN NAMES (#30)
+;;;   (:include NAME ... :hide (NAME...)), (:import NAME :with-context T
+;;;   :hide (NAME...)): the included template (the module) does not see the
+;;;   bindings of these names in the frames visible at the op (any frame:
+;;;   loop targets and "loop", :let, :set, macro parameters, the view of an
+;;;   enclosing include). It looks them up in the render data, so an
+;;;   unbound one is undefined as usual (TEMPLATE-UNDEFINED-ERROR under
+;;;   :strict). Other names are unchanged. Jinja: an include or import with
+;;;   context never receives the "loop" of an enclosing for (front end:
+;;;   :hide ("loop") inside a :for). Jinja still passes a "loop" :set at the
+;;;   template's top level; :hide does not (the render data only).
+;;;   VALIDATION: a list of strings, given once, only with context
+;;;   (:with-context NIL, or an :import without :with-context T, with
+;;;   :hide is TEMPLATE-SYNTAX-ERROR).
+;;;
+;;; CALLED NAMES (#31)
+;;;   (:call-name NAME (ARG...))  NAME a string; ARG as for :call-expr (an
+;;;                 expression or (:kw "name" EXPR)). NAME bound as a
+;;;                 variable ((:var NAME): frames, then render data): its
+;;;                 value is called as a :call-expr callee (a TEMPLATE-MACRO:
+;;;                 its captured output; anything else: CALLEES of 0.6.0,
+;;;                 TEMPLATE-RENDER-ERROR "Not a macro: ..." or, undefined,
+;;;                 TEMPLATE-UNDEFINED-ERROR). Unbound: the global NAME of the
+;;;                 render's environment, called as (:global NAME ARG...).
+;;;                 Neither: TEMPLATE-UNDEFINED-ERROR naming NAME in every
+;;;                 :undefined mode (USE-VALUE a value, CONTINUE undefined).
+;;;                 Jinja name lookup for a call: the context, then the
+;;;                 globals ({{ m() }} in an included template reaches a
+;;;                 macro the includer passes as a variable).
+;;;   VALIDATION: the profile is asked kind "op" with "call-name". When NAME
+;;;   is a global registered in the environment, it is also checked as
+;;;   (:global NAME ...) (refused: TEMPLATE-FORBIDDEN-ERROR, kind :global).
+;;;   An unregistered NAME is only a variable and needs no permission, so
+;;;   :untrusted accepts it. The built-in profiles permit "call-name".
+;;;
+;;; NO PARENT BLOCK (#32)
+;;;   (:call-super) with no next definition (a block's own body in a root
+;;;   template, the own body of a parent's block reached from a child, the
+;;;   last override of a block with no own body) signals
+;;;   TEMPLATE-UNDEFINED-ERROR (0.6.0: TEMPLATE-RENDER-ERROR) with the block
+;;;   name as TEMPLATE-ERROR-VARIABLE and TEMPLATE-ERROR-MESSAGE "there is
+;;;   no parent block called 'b'." (Jinja's UndefinedError), in every
+;;;   :undefined mode. USE-VALUE writes a value as (:value ...) would;
+;;;   CONTINUE renders nothing.
+;;;   TEMPLATE-UNDEFINED-ERROR gains a MESSAGE slot (reader
+;;;   TEMPLATE-ERROR-MESSAGE, NIL by default); when set, the report is it.
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -511,9 +565,9 @@
 
 (defparameter +expression-forms+
   '(:var :get :slice :op :neg :not :and :or :cond :filter :test :method :global
-    :list :dict :lisp :capture :call-expr :recurse :data :import :macro)
+    :list :dict :lisp :capture :call-expr :recurse :data :import :macro :call-name)
   "Expression form heads. :capture, :call-expr and :recurse are 0.2.0; :data
-0.3.0; :import and :macro 0.5.0.")
+0.3.0; :import and :macro 0.5.0; :call-name 0.7.0.")
 
 (defparameter +operators+
   '("+" "-" "*" "/" "//" "%" "**" "~" "==" "!=" "<" "<=" ">" ">=" "in"))
@@ -641,6 +695,19 @@ VAR bound to the replacement."
         (%ask cx "op" (%head-name head) op :op)
         (%rebuild head (%v-op-args head args cx) pos)))))
 
+(defun %v-hide (options with-context what)
+  "0.7.0: the :hide option of :include / :import: given at most once, a list
+of strings, only with context."
+  (let ((n (loop for (k nil) on options by #'cddr count (eq k :hide))))
+    (when (> n 1)
+      (%syntax "~A: :hide given more than once" what))
+    (when (= n 1)
+      (let ((names (getf options :hide)))
+        (unless (and (%proper-list-p names) (every #'stringp names))
+          (%syntax "~A :hide must be a list of strings, got ~S" what names))
+        (unless with-context
+          (%syntax "~A :hide needs :with-context T" what))))))
+
 (defun %v-op-args (head args cx)
   (ecase head
     (:text (%arity args 1 1 ":text")
@@ -741,18 +808,19 @@ VAR bound to the replacement."
            (%v-expr (third args) cx)))
     (:include (%arity args 1 nil ":include")
               (destructuring-bind (name &rest options) args
-                (%plist-check options '(:ignore-missing :blocks :with-context :inherit-blocks)
+                (%plist-check options '(:ignore-missing :blocks :with-context :inherit-blocks :hide)
                               ":include")
                 (dolist (key '(:ignore-missing :with-context :inherit-blocks))
                   (unless (member (getf options key) '(t nil))
                     (%syntax ":include ~S must be T or NIL, got ~S" key (getf options key))))
                 (when (and (not (getf options :with-context t)) (getf options :blocks))
                   (%syntax ":include :with-context NIL takes no :blocks"))
+                (%v-hide options (getf options :with-context t) ":include")
                 (list* (%v-expr name cx)
                        (loop for (k v) on options by #'cddr
                              collect k
                              collect (ecase k
-                                       ((:ignore-missing :with-context :inherit-blocks) v)
+                                       ((:ignore-missing :with-context :inherit-blocks :hide) v)
                                        (:blocks (%v-overrides v cx)))))))
     (:indent (%arity args 1 nil ":indent")
              (cons (%v-expr (first args) cx) (%v-ops (rest args) cx)))
@@ -943,16 +1011,27 @@ caller-params. :caller-params only together with :caller."
        (exprs args))
       (:data (%arity args 0 0 ":data") args)
       ;; 0.5.0 (file header, 0.5.0 ADDITIONS)
-      (:import (unless (member (length args) '(1 3))
-                 (%syntax ":import takes NAME [:with-context T-OR-NIL], got ~S" args))
-               (%plist-check (rest args) '(:with-context) ":import")
+      (:import (unless (member (length args) '(1 3 5))
+                 (%syntax ":import takes NAME [:with-context T-OR-NIL] [:hide (NAME...)], got ~S"
+                          args))
+               (%plist-check (rest args) '(:with-context :hide) ":import")
                (unless (member (getf (rest args) :with-context) '(t nil))
                  (%syntax ":import :with-context must be T or NIL, got ~S"
                           (getf (rest args) :with-context)))
+               (%v-hide (rest args) (getf (rest args) :with-context) ":import")
                (cons (%v-expr (first args) cx) (rest args)))
       (:macro (%arity args 1 1 ":macro")
               (%need-string (first args) "a :macro name")
-              args))))
+              args)
+      ;; 0.7.0 (file header, 0.7.0 ADDITIONS)
+      (:call-name
+       (%arity args 2 2 ":call-name")
+       (%need-string (first args) "a :call-name name")
+       (unless (%proper-list-p (second args))
+         (%syntax ":call-name arguments must be a list, got ~S" (second args)))
+       (when (find-template-global (first args) (vcx-environment cx))
+         (%v-entry cx "global" :global (first args) form))
+       (list (first args) (%v-call-args (second args) cx))))))
 
 (defun %v-params (params what cx)
   (unless (%proper-list-p params)

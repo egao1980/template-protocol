@@ -357,6 +357,25 @@ capture-emitter); VALUE not a macro: the restart's value (CONTINUE: undefined)."
         (%capture emitter (lambda (ce) (funcall function macro ce)))
         macro)))
 
+(defun %call-name (ctx emitter name value found positional keywords)
+  "0.7.0: (:call-name NAME (ARG...)), both modes. FOUND (NAME is a bound
+variable, VALUE): VALUE called as a callee of :call-expr (its captured
+output; not a macro: %ENSURE-MACRO's errors). Unbound: the global NAME
+called with POSITIONAL and KEYWORDS (a flat name/value list). Neither:
+TEMPLATE-UNDEFINED-ERROR naming NAME in every :undefined mode (USE-VALUE a
+value, CONTINUE undefined)."
+  (let ((env (render-context-environment ctx)))
+    (cond (found
+           (%macro-value-capture
+            value emitter
+            (lambda (macro ce)
+              (%invoke-macro macro ce positional
+                             (loop for (k v) on keywords by #'cddr collect (cons k v))
+                             nil))))
+          ((find-template-global name env)
+           (%call-entry env :global name positional keywords))
+          (t (%ensure-macro (%undefined-value name))))))
+
 (defun %run-module (ctx capture template with-context frame detached)
   "Run TEMPLATE's body into CAPTURE as a module (%IMPORT); its TEMPLATE-MODULE."
   (let ((child (%child-context ctx (and with-context (render-context-data ctx))
@@ -428,14 +447,26 @@ renders the next."
               (own (run-own emitter))))))
   nil)
 
-(defun %call-super (emitter)
-  "(:call-super): the next definition of the enclosing block. 0.6.0: none:
-TEMPLATE-RENDER-ERROR, CONTINUE renders nothing (Jinja: no parent block)."
+(defun %call-super (emitter &optional ctx)
+  "(:call-super): the next definition of the enclosing block. None: 0.7.0
+(#32) TEMPLATE-UNDEFINED-ERROR naming the block, Jinja's message (0.6.0:
+TEMPLATE-RENDER-ERROR). USE-VALUE writes a value as (:value …) would (CTX,
+when given, counts it); CONTINUE renders nothing."
   (if *block-super*
       (funcall *block-super* emitter)
-      (restart-case (%signal 'template-render-error
-                             :message (format nil "there is no parent block called ~S"
+      (restart-case (%signal 'template-undefined-error
+                             :variable *block-name*
+                             :message (format nil "there is no parent block called '~A'."
                                               *block-name*))
+        (use-value (value)
+          :report "Render a value in place of the parent block."
+          :interactive (lambda ()
+                         (format *query-io* "Value: ")
+                         (force-output *query-io*)
+                         (list (read *query-io*)))
+          (let ((v (%output-value value)))
+            (when ctx (%note-value ctx v))
+            (emit-value emitter v :text)))
         (continue ()
           :report "Render nothing for this (:call-super)."
           nil)))
@@ -742,7 +773,7 @@ ITEM) and, when LOOP is a variable, \"loop\"."
                       `(%block ,ctx ,(gcx-emitter g) ',name
                                #',(cdr (assoc core (gcx-hoisted g) :test #'equal))
                                (,(gcx-top-fn g))))))
-        (:call-super `(%call-super ,(gcx-emitter g)))
+        (:call-super `(%call-super ,(gcx-emitter g) ,ctx))
         (:block-ref `(%block-ref ,ctx ,(gcx-emitter g) ',(first a) (,(gcx-top-fn g))))
         (:raise `(%raise ,(%gen-expr (first a) g)))
         ;; 0.2.0 (ir.lisp header: NEW OPS, SCOPES, COMPILE MODE)
@@ -753,10 +784,14 @@ ITEM) and, when LOOP is a variable, \"loop\"."
         (:set-attr `(template-set-attribute ,(%gen-expr (first a) g) ',(second a)
                                             ,(%gen-expr (third a) g)))
         (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
-                                              (inherit-blocks t))
+                                              (inherit-blocks t) hide)
                       a
                     `(%include ,ctx ,(gcx-emitter g) ,(%gen-expr name g)
-                               ,(if with-context (%gen-snapshot g) nil)
+                               ,(if with-context
+                                    (if hide
+                                        `(%hide-names ,(%gen-snapshot g) ',hide)
+                                        (%gen-snapshot g))
+                                    nil)
                                ,(%gen-overrides blocks g) ,ignore-missing ',(gcx-syntax g)
                                ,with-context ,inherit-blocks)))
         (:indent (let ((e (gensym "EMITTER")))
@@ -1027,9 +1062,22 @@ DEFAULT (generated code) runs only when NAME is unbound."
                                    (lambda (,ce) (,(car rec) ,v (1+ ,(cdr rec)) ,ce))))))
           (:data `(render-context-data ,ctx))
           ;; 0.5.0 (ir.lisp header: 0.5.0 ADDITIONS)
-          (:import (destructuring-bind (name &key with-context) a
+          (:import (destructuring-bind (name &key with-context hide) a
                      `(%import ,ctx ,(gcx-emitter g) ,(ge name) ,with-context
-                               ,(and with-context (%gen-snapshot g)) ',(gcx-syntax g))))
+                               ,(and with-context
+                                     (if hide
+                                         `(%hide-names ,(%gen-snapshot g) ',hide)
+                                         (%gen-snapshot g)))
+                               ',(gcx-syntax g))))
+          (:call-name (destructuring-bind (name args) a  ; 0.7.0
+                        (multiple-value-bind (positional keywords) (%gen-call-args args g)
+                          (let ((v (gensym "V")) (found (gensym "FOUND")))
+                            `(multiple-value-bind (,v ,found)
+                                 ,(if (member name (gcx-visible g) :test #'string=)
+                                      `(%var-found ,ctx ',name ,(%sym g name))
+                                      `(%lookup-found ,ctx ',name))
+                               (%call-name ,ctx ,(gcx-emitter g) ',name ,v ,found
+                                           (list ,@positional) (list ,@keywords)))))))
           (:macro (let ((fn (cdr (assoc (first a) (gcx-macros g) :test #'string=))))
                     (if fn
                         `(%make-macro-value ',(first a) #',fn)
@@ -1233,16 +1281,17 @@ macros and syntax, no caller, no recursive loop."
                                 (render-context-frame ctx))
                         (let ((top (render-context-top-frame ctx)))
                           (%block ctx emitter name (%interpreter-own body ctx top) top)))))
-          (:call-super (%call-super emitter))
+          (:call-super (%call-super emitter ctx))
           (:block-ref (%block-ref ctx emitter (first a) (render-context-top-frame ctx)))
           (:raise (%raise (ev (first a))))
           ;; 0.2.0 (ir.lisp header)
           (:set (%frame-set (render-context-frame ctx) (first a) (ev (second a))))
           (:set-attr (template-set-attribute (ev (first a)) (second a) (ev (third a))))
           (:include (destructuring-bind (name &key ignore-missing blocks (with-context t)
-                                                (inherit-blocks t))
+                                                (inherit-blocks t) hide)
                         a
-                      (%include ctx emitter (ev name) (and with-context (render-context-frame ctx))
+                      (%include ctx emitter (ev name)
+                                (and with-context (%hide-names (render-context-frame ctx) hide))
                                 (%interpret-overrides blocks ctx) ignore-missing
                                 *interpreter-syntax* with-context inherit-blocks)))
           (:indent (%run-ops (rest a) ctx (%line-prefix-emitter ctx emitter (ev (first a))) loop))
@@ -1403,10 +1452,11 @@ CTX, the running template's top-level frame and macros."
         (%no-macro name))))
 
 (defun %interpret-import (a ctx emitter)
-  "0.5.0: (:import NAME :with-context WITH-CONTEXT) in the interpreter."
-  (destructuring-bind (name &key with-context) a
+  "0.5.0: (:import NAME :with-context WITH-CONTEXT) in the interpreter (0.7.0:
+:hide)."
+  (destructuring-bind (name &key with-context hide) a
     (%import ctx emitter (%eval-expr name ctx emitter) with-context
-             (render-context-frame ctx) *interpreter-syntax*)))
+             (%hide-names (render-context-frame ctx) hide) *interpreter-syntax*)))
 
 (defun %run-attrs (attrs ctx emitter)
   "The attribute alist of an :element (interpreter)."

@@ -420,7 +420,11 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
         (:data (render-context-data ctx))
         ;; 0.5.0 (ir.lisp header, 0.5.0 ADDITIONS); the runtime is in codegen.lisp
         (:import (%interpret-import a ctx emitter))
-        (:macro (%interpreter-macro-value (first a) ctx))))))
+        (:macro (%interpreter-macro-value (first a) ctx))
+        (:call-name (multiple-value-bind (value found) (%lookup-found ctx (first a)) ; 0.7.0
+                      (multiple-value-bind (positional keywords)
+                          (%eval-call-args (second a) ctx emitter)
+                        (%call-name ctx emitter (first a) value found positional keywords))))))))
 
 (defun evaluate-expression (expression context &key (env *template-environment*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a

@@ -253,12 +253,24 @@ TEMPLATE-ITEMS (so a backend sequence needs only that method).")
     value))
 
 (defun %frame-find (frame name)
-  "(values value found-p) of NAME in FRAME's chain, innermost first."
+  "(values value found-p) of NAME in FRAME's chain, innermost first. 0.7.0:
+a binding to %HIDDEN (an :include's :hide) ends the search: not found."
   (loop for f = frame then (%frame-parent f)
         while f
         do (let ((cell (assoc name (%frame-vars f) :test #'string=)))
-             (when cell (return (values (cdr cell) t))))
+             (when cell
+               (return (if (eq (cdr cell) '%hidden)
+                           (values nil nil)
+                           (values (cdr cell) t)))))
         finally (return (values nil nil))))
+
+(defun %hide-names (frame names)
+  "0.7.0: FRAME, or (NAMES given) a frame on it binding each of NAMES to
+%HIDDEN: lookups through it do not see FRAME's bindings of NAMES and go on
+to the render data."
+  (if names
+      (%make-frame frame (mapcar (lambda (n) (cons n '%hidden)) names))
+      frame))
 
 (defmacro %with-context-slots ((ctx &rest accessor-values) &body body)
   "Run BODY with each (ACCESSOR VALUE) slot of the RENDER-CONTEXT CTX set to
@@ -313,6 +325,11 @@ variables: they are reached only through (:global …)."
   "VALUE of a generated variable; the unset marker %UNSET (a :set name not
 set yet in its frame) reads NAME from the render data."
   (if (eq value '%unset) (template-lookup ctx name) value))
+
+(defun %var-found (ctx name value)
+  "0.7.0: (values VALUE FOUND-P) of a generated variable holding VALUE; the
+unset marker looks NAME up as %LOOKUP-FOUND does."
+  (if (eq value '%unset) (%lookup-found ctx name) (values value t)))
 
 (defun %undefined (ctx name)
   "The value of the missing NAME (or key) in CTX's undefined mode."
