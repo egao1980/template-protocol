@@ -166,6 +166,19 @@ CONTINUE skips the op."
     (check-template-limit :value-size (+ (length a) (length b)))
     (concatenate 'string a b)))
 
+(defgeneric template-add (a b)
+  (:documentation "0.8.0: \"+\" (both modes). Default method: + on two
+numbers, concatenation of two strings or two sequences (limit :value-size),
+else TEMPLATE-RENDER-ERROR. A backend value defines its own + with methods
+on its class (either argument).")
+  (:method (a b) (%op-add a b)))
+
+(defgeneric template-concat (a b)
+  (:documentation "0.8.0: \"~\" (both modes). Default method: the
+TEMPLATE-STRING of both, joined (limit :value-size). A backend value
+defines its own ~ with methods on its class (either argument).")
+  (:method (a b) (%op-concat a b)))
+
 (defgeneric template-equal (a b)
   (:documentation "0.2.3: \"==\" (and \"!=\", \"in\" on sequences): true when A
 equals B. Default method: = on two numbers, STRING= on two strings, false
@@ -247,11 +260,12 @@ sequence defines its own method (see also TEMPLATE-ITEMS).")
   (- x))
 
 (defparameter +operator-functions+
-  '(("+" . %op-add) ("-" . %op-sub) ("*" . %op-mul) ("/" . %op-div)
-    ("//" . %op-floordiv) ("%" . %op-mod) ("**" . %op-pow) ("~" . %op-concat)
+  '(("+" . template-add) ("-" . %op-sub) ("*" . %op-mul) ("/" . %op-div)
+    ("//" . %op-floordiv) ("%" . %op-mod) ("**" . %op-pow) ("~" . template-concat)
     ("==" . %op-eq) ("!=" . %op-ne) ("<" . %op-lt) ("<=" . %op-le)
     (">" . %op-gt) (">=" . %op-ge) ("in" . %op-in))
-  "Operator string → the runtime function both modes call.")
+  "Operator string → the runtime function both modes call. 0.8.0: + and ~
+call the generic functions TEMPLATE-ADD and TEMPLATE-CONCAT.")
 
 (defun %operator-function (operator)
   (or (cdr (assoc operator +operator-functions+ :test #'string=))

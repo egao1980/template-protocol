@@ -85,6 +85,25 @@ the event's GF. EMITTER is the class prototype.")
     (declare (ignore event emitter-form arg-forms))
     nil))
 
+(defgeneric emitter-attribute-value (emitter tag name parts)
+  (:documentation "0.8.0: the value a dynamic (:attr NAME VALUE) of the
+element TAG puts in the BEGIN-ELEMENT alist. PARTS, in order: (:text .
+STRING) literal template text and (:value . OBJECT) for a value part of an
+attribute made of parts; ((:expr . OBJECT)) for an attribute that is one
+expression. OBJECT is the expression's value, of any type. Called in both
+modes for every attribute but a literal string one. Default method: the
+string of before (literal text as is, a :value part through
+TEMPLATE-WRITE-STRING, an :expr through TEMPLATE-STRING).")
+  (:method (emitter tag name parts)
+    (declare (ignore emitter tag name))
+    (if (and parts (null (rest parts)) (eq (car (first parts)) :expr))
+        (template-string (cdr (first parts)))
+        (with-output-to-string (s)
+          (loop for (kind . x) in parts
+                do (ecase kind
+                     (:text (write-string x s))
+                     ((:value :expr) (template-write-string x s))))))))
+
 ;;; Text emitter methods.
 
 (defmethod emit-text ((e text-emitter) string)
@@ -192,6 +211,9 @@ not escape again (T2: html-protocol's safe-html).")
 (defmethod begin-element ((e line-prefix-emitter) tag attrs)
   (%flush-prefix e)
   (begin-element (line-prefix-emitter-target e) tag attrs))
+
+(defmethod emitter-attribute-value ((e line-prefix-emitter) tag name parts)
+  (emitter-attribute-value (line-prefix-emitter-target e) tag name parts))
 
 (defmethod end-element ((e line-prefix-emitter) tag)
   (%flush-prefix e)

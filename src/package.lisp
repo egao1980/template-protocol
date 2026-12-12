@@ -87,6 +87,9 @@
    #:template-macro
    #:template-macro-name
    #:template-module
-   #:template-module-name))
+   #:template-module-name
+   #:template-add
+   #:template-concat
+   #:emitter-attribute-value))
 
 (in-package #:template-protocol)

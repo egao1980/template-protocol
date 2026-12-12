@@ -37,6 +37,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.7.0**: name lookup a front end selects (Jinja semantics). `(:include NAME :hide ("loop"))` (and `:import … :with-context t :hide …`) keeps those names of the include site from the included template; it reads them from the render data (#30). `(:call-name NAME (ARG...))` calls the variable NAME when bound (a `template-macro`), else the global NAME; neither is `template-undefined-error` (#31). `(:call-super)` with no next definition now signals `template-undefined-error` naming the block, message `there is no parent block called 'b'.` (was `template-render-error`; #32). Rules: the "0.7.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.8.0**: hooks for backends. `:hide-scope :inner` on an `:include` / `:import` with `:hide` hides only bindings inside the template's top-level frame, so a top-level `:set` of the name still reaches the included template (Jinja; #35). `(:op "+" …)` and `(:op "~" …)` call the GFs `template-add` and `template-concat`; a backend adds methods for its value types (#36). `(emitter-attribute-value emitter tag name parts)` gives an emitter each dynamic attribute value as parts (`(:text . string)`, `(:value . object)`, `(:expr . object)`) before `begin-element`, so it can check or escape by value type (#37). Default methods keep 0.7.0 output. Tests compile without warnings (#34). Rules: the "0.8.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.

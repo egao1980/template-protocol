@@ -36,12 +36,16 @@
    :env (env :profile :trusted)))
 
 (deftest lisp-sees-no-generated-variables
+  ;; Compile mode: the undefined-variable warning is summarized at the end of
+  ;; the outermost compilation unit (ASDF's test-op), so keep it in our own.
   (dolist (mode +modes+)
     (dolist (form '(template-protocol::ctx template-protocol::emitter))
       (ok (condition-of (lambda ()
                           (let ((*error-output* (make-broadcast-stream)))
-                            (render `((:value (:lisp ,form)))
-                                    :env (env :profile :trusted) :mode mode)))
+                            (handler-bind ((warning #'muffle-warning))
+                              (with-compilation-unit (:override t)
+                                (render `((:value (:lisp ,form)))
+                                        :env (env :profile :trusted) :mode mode)))))
                         'error)
           (format nil "~(~A~): ~S is not a variable a (:lisp …) form can see" mode form)))))
 

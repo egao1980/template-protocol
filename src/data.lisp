@@ -252,24 +252,33 @@ TEMPLATE-ITEMS (so a backend sequence needs only that method).")
         (push (cons name value) (%frame-vars frame)))
     value))
 
+(defstruct (%hidden-to (:constructor %hidden-to (frame)))
+  "0.8.0: the value of a hidden name under :hide-scope :inner: the search
+goes on at FRAME (the template's top-level frame)."
+  (frame nil))
+
 (defun %frame-find (frame name)
   "(values value found-p) of NAME in FRAME's chain, innermost first. 0.7.0:
-a binding to %HIDDEN (an :include's :hide) ends the search: not found."
+a binding to %HIDDEN (an :include's :hide) ends the search: not found.
+0.8.0: a binding to a %HIDDEN-TO goes on at its frame."
   (loop for f = frame then (%frame-parent f)
         while f
         do (let ((cell (assoc name (%frame-vars f) :test #'string=)))
              (when cell
-               (return (if (eq (cdr cell) '%hidden)
-                           (values nil nil)
-                           (values (cdr cell) t)))))
+               (let ((v (cdr cell)))
+                 (return (cond ((eq v '%hidden) (values nil nil))
+                               ((%hidden-to-p v) (%frame-find (%hidden-to-frame v) name))
+                               (t (values v t)))))))
         finally (return (values nil nil))))
 
-(defun %hide-names (frame names)
+(defun %hide-names (frame names &optional (scope :all) top)
   "0.7.0: FRAME, or (NAMES given) a frame on it binding each of NAMES to
 %HIDDEN: lookups through it do not see FRAME's bindings of NAMES and go on
-to the render data."
+to the render data. 0.8.0: SCOPE :inner: they go on at TOP (the template's
+top-level frame), so only bindings inside it are hidden."
   (if names
-      (%make-frame frame (mapcar (lambda (n) (cons n '%hidden)) names))
+      (let ((marker (if (eq scope :inner) (%hidden-to top) '%hidden)))
+        (%make-frame frame (mapcar (lambda (n) (cons n marker)) names)))
       frame))
 
 (defmacro %with-context-slots ((ctx &rest accessor-values) &body body)
