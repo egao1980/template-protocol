@@ -68,7 +68,15 @@ when KEY is unlimited. Call it before building the value."
 
 (defun %note-value (ctx value)
   (when (getf (render-context-limits ctx) :output-size)
-    (%count ctx :output-size (length (template-string value)))))
+    (%count ctx :output-size
+            (length (template-value-string *template-value-syntax* value)))))
+
+(defun %syntax-object (syntax)
+  "0.4.0: the syntax object of a template's header SYNTAX (a keyword or NIL):
+FIND-SYNTAX's instance, or NIL when SYNTAX is NIL or not registered."
+  (and syntax
+       (handler-case (find-syntax syntax)
+         (template-backend-missing () nil))))
 
 (defun %run-for (ctx iterable depth filter body)
   "The :for loop of both modes, one level of it. FILTER: NIL or a function
@@ -557,19 +565,23 @@ ITEM) and, when LOOP is a variable, \"loop\"."
 (defun %gen-overrides (blocks g)
   "0.3.0: the override layer of an :include's BLOCKS, ((name . function)…).
 An override body sees no variable of this template lexically: it reads the
-frames of the block's site (%BLOCK)."
+frames of the block's site (%BLOCK). 0.4.0: it writes values with this
+template's value syntax."
   (when blocks
-    `(list ,@(loop for (name . ops) in blocks
-                   collect (let* ((e (gensym "EMITTER"))
-                                  (body (%copy-gcx g)))
-                             (setf (gcx-emitter body) e (gcx-proto body) nil
-                                   (gcx-brk body) nil (gcx-cont body) nil
-                                   (gcx-rec body) nil
-                                   (gcx-visible body) '() (gcx-definite body) '())
-                             `(cons ',name
-                                    (lambda (,e)
-                                      (declare (ignorable ,e))
-                                      ,(%gen-frame '() ops body))))))))
+    (let ((value-syntax (gensym "VALUE-SYNTAX")))
+      `(let ((,value-syntax *template-value-syntax*))
+         (list ,@(loop for (name . ops) in blocks
+                       collect (let* ((e (gensym "EMITTER"))
+                                      (body (%copy-gcx g)))
+                                 (setf (gcx-emitter body) e (gcx-proto body) nil
+                                       (gcx-brk body) nil (gcx-cont body) nil
+                                       (gcx-rec body) nil
+                                       (gcx-visible body) '() (gcx-definite body) '())
+                                 `(cons ',name
+                                        (lambda (,e)
+                                          (declare (ignorable ,e))
+                                          (let ((*template-value-syntax* ,value-syntax))
+                                            ,(%gen-frame '() ops body)))))))))))
 
 (defun %gen-syntax (syntax g)
   "0.3.0: the syntax form of a :render-source."
@@ -709,23 +721,36 @@ sees the top-level frame only."
     (values (mapcar (lambda (e) (%gen-expr e g)) positional)
             (loop for (n e) in keywords collect n collect (%gen-expr e g)))))
 
-(defun %gen-var (name g)
-  "(:var NAME): its variable; a name the template never binds is a
-render-data lookup (the name of a bound one only under QUOTE)."
+(defun %gen-var (name g &optional (default nil default-p))
+  "(:var NAME [:default DEFAULT]): its variable; a name the template never
+binds is a render-data lookup (the name of a bound one only under QUOTE).
+DEFAULT (generated code) runs only when NAME is unbound."
   (let ((ctx (gcx-ctx g)))
-    (cond ((member name (gcx-visible g) :test #'string=)
-           (if (member name (gcx-definite g) :test #'string=)
-               (%sym g name)
-               `(%resolve ,ctx ,(%sym g name) ',name)))
-          ((gethash name (gcx-bound-names g)) `(template-lookup ,ctx ',name))
-          (t `(template-lookup ,ctx ,name)))))
+    (flet ((lookup (name-form)
+             (if default-p
+                 (let ((v (gensym "V")) (found (gensym "FOUND")))
+                   `(multiple-value-bind (,v ,found) (%lookup-found ,ctx ,name-form)
+                      (if ,found ,v ,default)))
+                 `(template-lookup ,ctx ,name-form))))
+      (cond ((member name (gcx-visible g) :test #'string=)
+             (cond ((member name (gcx-definite g) :test #'string=)
+                    (%sym g name))
+                   (default-p
+                       (let ((v (gensym "V")))
+                         `(let ((,v ,(%sym g name)))
+                            (if (eq ,v '%unset) ,(lookup `',name) ,v))))
+                   (t `(%resolve ,ctx ,(%sym g name) ',name))))
+            ((gethash name (gcx-bound-names g)) (lookup `',name))
+            (t (lookup name))))))
 
 (defun %gen-form (core g)
   (let ((ctx (gcx-ctx g)))
     (flet ((ge (e) (%gen-expr e g)))
       (destructuring-bind (head &rest a) core
         (ecase head
-          (:var (%gen-var (first a) g))
+          (:var (if (rest a)
+                    (%gen-var (first a) g (%gen-expr (third a) g))
+                    (%gen-var (first a) g)))
           (:get `(%get ,ctx ,(ge (first a)) ,(ge (second a))))
           (:slice `(%guarded-call #'%slice ,@(mapcar #'ge a)))
           (:op `(%guarded-call #',(%operator-function (first a))
@@ -792,12 +817,13 @@ parameters, like every variable in it, are uninterned symbols."
              (top-vars (mapcar (lambda (name) (%sym g name)) top)))
         `(lambda (,ctx ,emitter)
            (declare (ignorable ,ctx ,emitter))
-           (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
-             (declare (ignorable ,@top-vars))
-             (labels ,(mapcar (lambda (m) (%gen-macro m top-g)) macros)
-               (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
-               ,@(%gen-ops ops top-g)
-               nil)))))))
+           (let ((*template-value-syntax* (%syntax-object ',syntax)))
+             (let* ,(mapcar (lambda (var) `(,var '%unset)) top-vars)
+               (declare (ignorable ,@top-vars))
+               (labels ,(mapcar (lambda (m) (%gen-macro m top-g)) macros)
+                 (declare (ignorable ,@(mapcar (lambda (f) `(function ,(cdr f))) fns)))
+                 ,@(%gen-ops ops top-g)
+                 nil))))))))
 
 ;;; ---- The interpreter: walks the IR with the same runtime ----
 ;;;
@@ -816,6 +842,7 @@ template body's frame has CTX's frame as parent (an :include's view)."
     (lambda (ctx emitter)
       (let ((*interpreter-macros* macros)
             (*interpreter-syntax* syntax)
+            (*template-value-syntax* (%syntax-object syntax))
             (top (%make-frame (render-context-frame ctx))))
         (%with-context-slots (ctx (render-context-frame top)
                                   (render-context-top-frame top)
@@ -886,10 +913,12 @@ template body's frame has CTX's frame as parent (an :include's view)."
 
 (defun %interpret-overrides (blocks ctx)
   "0.3.0: the override layer of an :include's BLOCKS (interpreter): each body
-runs in a frame on the block site's frame, with this template's macros."
+runs in a frame on the block site's frame, with this template's macros
+(0.4.0: and its value syntax)."
   (when blocks
     (let ((macros *interpreter-macros*)
           (syntax *interpreter-syntax*)
+          (value-syntax *template-value-syntax*)
           (top (render-context-top-frame ctx))
           (caller (render-context-caller ctx)))
       (mapcar (lambda (b)
@@ -897,7 +926,8 @@ runs in a frame on the block site's frame, with this template's macros."
                   (cons (car b)
                         (lambda (e)
                           (let ((*interpreter-macros* macros)
-                                (*interpreter-syntax* syntax))
+                                (*interpreter-syntax* syntax)
+                                (*template-value-syntax* value-syntax))
                             (%with-context-slots (ctx (render-context-top-frame top)
                                                       (render-context-caller caller)
                                                       (render-context-recurse nil))

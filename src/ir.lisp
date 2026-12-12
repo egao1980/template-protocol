@@ -296,6 +296,42 @@
 ;;; :include and :render-source as text.
 
 
+;;; ===================== 0.4.0 ADDITIONS (normative) =====================
+;;;
+;;; NEW EXPRESSION SHAPE (template-protocol#17)
+;;;   (:var NAME :default EXPR)
+;;;                 NAME looked up as (:var NAME): the frames, then the
+;;;                 render data. Bound there (any value, :null and an
+;;;                 undefined value included): that value, and EXPR is not
+;;;                 evaluated. Unbound: EXPR's value, with no undefined
+;;;                 handling for NAME in any :undefined mode (no
+;;;                 TEMPLATE-UNDEFINED-ERROR under :strict); EXPR itself is
+;;;                 evaluated as usual. Same rules in both compile modes.
+;;;                 For front ends' hidden variables, e.g. Mustache's
+;;;                 context stack (:var " mustache-stack" :default :none).
+;;;                 (:var NAME) without :default is unchanged.
+;;;
+;;; VALIDATION. :default is the only key, given once, with an expression
+;;; (validated as any other); anything else is TEMPLATE-SYNTAX-ERROR. The
+;;; profile is asked "var" as before, plus whatever EXPR holds.
+
+
+;;; VALUE OUTPUT (template-protocol#18)
+;;;   (TEMPLATE-VALUE-STRING SYNTAX VALUE) → string, a generic function.
+;;;   SYNTAX is the rendering template's syntax object: its header :syntax
+;;;   through FIND-SYNTAX, NIL for IR without one (raw IR, DEFTEMPLATE) or
+;;;   an unregistered keyword. Default method: (TEMPLATE-STRING VALUE).
+;;;   The value of a (:value …), and of a :value part of an attribute, is
+;;;   written through it (TEMPLATE-WRITE-STRING, which the text emitter and
+;;;   its inline code use; *TEMPLATE-VALUE-SYNTAX* holds the syntax object
+;;;   during a render), in both compile modes. An :include or
+;;;   :render-source renders with its own template's syntax; a block
+;;;   override body with the syntax of the template that wrote it. Emitters
+;;;   that stringify values themselves call TEMPLATE-WRITE-STRING or
+;;;   TEMPLATE-VALUE-STRING. :output-size counts the written string.
+;;;   Front ends specialise SYNTAX on their class (Mustache: true / false).
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -667,9 +703,16 @@ caller-params. :caller-params only together with :caller."
 (defun %v-expr-args (head args form cx)
   (flet ((exprs (list) (mapcar (lambda (e) (%v-expr e cx)) list)))
     (ecase head
-      (:var (%arity args 1 1 ":var")
-       (%need-string (first args) "a :var name")
-       args)
+      (:var (unless (or (= (length args) 1)
+                        (and (= (length args) 3) (eq (second args) :default)))
+              (%syntax ":var takes NAME or NAME :default EXPR, got ~S" args))
+            (%need-string (first args) "a :var name")
+            (if (rest args)
+                (let ((default (%v-expr (third args) cx)))
+                  (if (eq default (third args))
+                      args
+                      (list (first args) :default default)))
+                args))
       (:get (%arity args 2 2 ":get") (exprs args))
       (:slice (%arity args 4 4 ":slice") (exprs args))
       (:op (%arity args 3 3 ":op")

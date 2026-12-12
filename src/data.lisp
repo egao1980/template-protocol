@@ -286,6 +286,17 @@ VALUE; afterwards (also on a non-local exit) the slots are what they were."
   "Run BODY with FRAME as CTX's innermost frame (interpreter)."
   `(%with-context-slots (,ctx (render-context-frame ,frame)) ,@body))
 
+(defun %lookup-found (ctx name)
+  "(values VALUE FOUND-P) of NAME: the frames, then the context data. No
+undefined handling: (:var NAME :default EXPR) uses this."
+  (let ((ctx (if (typep ctx 'render-context)
+                 ctx
+                 (make-render-context ctx :env (make-template-environment)))))
+    (multiple-value-bind (value found) (%frame-find (render-context-frame ctx) name)
+      (if found
+          (values value t)
+          (template-get (render-context-data ctx) name)))))
+
 (defun template-lookup (ctx name)
   "Look NAME (a string) up: the frames (interpreted IR) first, then the
 context data (TEMPLATE-GET on it). CTX is a RENDER-CONTEXT (or a mapping,
@@ -295,11 +306,8 @@ variables: they are reached only through (:global …)."
   (let ((ctx (if (typep ctx 'render-context)
                  ctx
                  (make-render-context ctx :env (make-template-environment)))))
-    (multiple-value-bind (value found) (%frame-find (render-context-frame ctx) name)
-      (if found
-          value
-          (multiple-value-bind (value found) (template-get (render-context-data ctx) name)
-            (if found value (%undefined ctx name)))))))
+    (multiple-value-bind (value found) (%lookup-found ctx name)
+      (if found value (%undefined ctx name)))))
 
 (defun %resolve (ctx value name)
   "VALUE of a generated variable; the unset marker %UNSET (a :set name not
@@ -386,9 +394,25 @@ sequence is false). Default for other objects: true unless :null.")
           ((json-protocol:null-p value) "")
           (t (princ-to-string value)))))
 
+(defvar *template-value-syntax* nil
+  "0.4.0: the syntax object of the template whose output is being written
+(its header :syntax through FIND-SYNTAX; NIL for IR without one). Bound by
+each template's render, so an :include or :render-source has its own.")
+
+(defgeneric template-value-string (syntax value)
+  (:documentation "0.4.0 (template-protocol#18): VALUE as a string for the
+output of (:value …) in a template of SYNTAX (a TEMPLATE-SYNTAX instance, or
+NIL for IR without a header :syntax). Front ends specialise SYNTAX on their
+class; the default is TEMPLATE-STRING.")
+  (:method (syntax value)
+    (declare (ignore syntax))
+    (template-string value)))
+
 (defun template-write-string (value stream)
-  "Write (TEMPLATE-STRING VALUE) to STREAM; return VALUE."
-  (write-string (template-string value) stream)
+  "Write VALUE to STREAM as the output of a (:value …): 0.4.0 through
+TEMPLATE-VALUE-STRING with the rendering template's syntax
+(*TEMPLATE-VALUE-SYNTAX*). Return VALUE."
+  (write-string (template-value-string *template-value-syntax* value) stream)
   value)
 
 ;;; ---- 0.2.0: namespaces, attribute assignment, variables for (:lisp …) ----

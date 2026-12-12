@@ -1,6 +1,6 @@
 (defsystem "template-protocol"
-  :version "0.3.0"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data)"
+  :version "0.4.0"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data; 0.4.0: (:var NAME :default EXPR), per-syntax value output through template-value-string)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
@@ -66,7 +66,11 @@
                (:file "break-capture-test")
                ;; 0.2.3: generic data access, #10, #11, #12
                (:file "data-gf-test")
-               (:file "include-test"))
+               (:file "include-test")
+               ;; 0.4.0: (:var NAME :default EXPR), #17
+               (:file "var-default-test")
+               ;; 0.4.0: template-value-string, #18
+               (:file "value-string-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

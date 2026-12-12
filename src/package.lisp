@@ -82,6 +82,7 @@
    #:get-template
    #:find-syntax-by-extension
    #:render-context-data
-   #:line-prefix-emitter))
+   #:line-prefix-emitter
+   #:template-value-string))
 
 (in-package #:template-protocol)
