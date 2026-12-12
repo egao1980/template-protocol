@@ -34,10 +34,11 @@
 ;;; FILTERS, TESTS, GLOBALS, METHODS (0.2.1)
 ;;;            this environment's own registries (registries.lisp: looked
 ;;;            up before the global ones). Each is NIL or a list of entries,
-;;;            (NAME FUNCTION &key safe) for filters, tests and globals,
-;;;            (TYPE NAME FUNCTION &key safe) for methods, registered in
-;;;            order as by REGISTER-TEMPLATE-FILTER … :ENVIRONMENT. Add more
-;;;            later with the REGISTER-* functions.
+;;;            (NAME FUNCTION &key safe rest-keywords) for filters, tests
+;;;            and globals, (TYPE NAME FUNCTION &key safe rest-keywords)
+;;;            for methods (0.10.0: :rest-keywords, registries.lisp header),
+;;;            registered in order as by REGISTER-TEMPLATE-FILTER …
+;;;            :ENVIRONMENT. Add more later with the REGISTER-* functions.
 ;;; CACHE      true (default): COMPILE-TEMPLATE caches in this environment,
 ;;;            keyed by loader, name, syntax, profile, emitter class and the
 ;;;            source (EQUAL on IR, STRING= on text); 0.6.0: so are modules
