@@ -396,6 +396,91 @@
 ;;; counts imports (inside :value) and callee calls as text.
 
 
+;;; ===================== 0.6.0 ADDITIONS (normative) =====================
+;;;
+;;; Block and include options a front end selects, modules
+;;; (template-protocol#21-#24, #26). Defaults keep 0.5.0's behaviour; the
+;;; Jinja front end selects Jinja 3.1's (reference outputs in
+;;; tests/block-scope-test.lisp).
+;;;
+;;; :INCLUDE OPTIONS
+;;;   (:include NAME &key ignore-missing blocks with-context inherit-blocks)
+;;;   :inherit-blocks  T (default): the included render sees the active
+;;;                 override layers, then its :blocks (Mustache partials).
+;;;                 NIL: only its :blocks (Jinja include: an included
+;;;                 template's blocks are its own, #21).
+;;;   :with-context  T (default): SCOPE as in 0.3.0. NIL: the included
+;;;                 template sees no variables and no render data, only
+;;;                 the environment's globals, and no override layers
+;;;                 (Jinja include ... without context, #24); it renders
+;;;                 in a child context (limits and counters shared with
+;;;                 the render). It takes no :blocks.
+;;;   Both T or NIL; anything else is TEMPLATE-SYNTAX-ERROR.
+;;;   Macros: an include sees no macro of the includer. A front end passes
+;;;   them as values, (:let (("m" (:macro "m"))) (:include ...)): Jinja
+;;;   with context passes the includer's top-level macros.
+;;;
+;;; UNSCOPED BLOCKS (#22)
+;;;   (:block NAME [:scoped T-OR-NIL] . BODY). :scoped T (default): as
+;;;   before, BODY sees the variables at the block's site. :scoped NIL:
+;;;   BODY sees only the template's top-level frame (the names :set there,
+;;;   values when the block renders) and what the template sees beyond it
+;;;   (an :include's view, the render data); not loop targets, :let
+;;;   bindings, :set names of inner frames or macro parameters around it.
+;;;   Override bodies render at the site with that same view. An unscoped
+;;;   body is a loop and recursion boundary ((:break), (:continue),
+;;;   (:recurse ...) of an outer :for are syntax errors inside it) and has
+;;;   no caller. Jinja {% block %} (unscoped) and {% block scoped %}.
+;;;
+;;; BLOCK REFERENCES (#23)
+;;;   (:block-ref NAME)  NAME a string. Renders block NAME's active
+;;;                 definition as a (:block NAME) would: the override
+;;;                 layers outermost first, ending with the own body of
+;;;                 the template being rendered (the innermost template
+;;;                 without :extends whose render is in progress, so the
+;;;                 root of an extends chain). It sees the template's top
+;;;                 level, as an unscoped block (Jinja self.NAME(), which
+;;;                 never sees locals). A scoped own body whose BODY holds
+;;;                 (:break), (:continue) or (:recurse ...) is not
+;;;                 referenced (only overrides are). No definition at all:
+;;;                 TEMPLATE-RENDER-ERROR, CONTINUE renders nothing.
+;;;   (:call-super) with no next definition (in a block's own body, or the
+;;;   last override of a block with none): TEMPLATE-RENDER-ERROR, CONTINUE
+;;;   renders nothing (Jinja: no parent block). 0.5.0 rendered nothing.
+;;;
+;;; LIMITS (#21, #26). An environment with the :untrusted profile whose
+;;; limits (and RENDER-TEMPLATE :LIMITS) do not name :include-depth gets
+;;; :include-depth 64. Child contexts (imports, includes without context)
+;;; count against the render's limits, and a limit lifted with CONTINUE
+;;; inside one stays lifted for the whole render.
+;;;
+;;; MODULES (#26)
+;;;   (:value M) of a TEMPLATE-MODULE writes M's captured output, the
+;;;   capture result of the active emitter's capture emitter (a safe value
+;;;   for an escaping emitter, so it is not escaped again).
+;;;   Cache: in an environment with CACHE true, a module imported without
+;;;   context is kept by (TEMPLATE capture-emitter-class). TEMPLATE comes
+;;;   from COMPILE-TEMPLATE's cache (loader, name, syntax, profile, emitter
+;;;   class, source), so the brief's key holds: a new source is a new
+;;;   module. Its body runs once per environment; later imports get the
+;;;   same module (Jinja caches imports without context). Its macros count
+;;;   against the limits of the render that calls them. With context, or
+;;;   CACHE NIL: a new module per import. A cached module is shared: do not
+;;;   render the same environment from several threads at once.
+;;;
+;;; CALLEES (#27). A callee value that is undefined (a missing name or
+;;; export): TEMPLATE-UNDEFINED-ERROR with its name as the variable, in
+;;; every :undefined mode (Jinja: calling an undefined raises). Any other
+;;; non-macro: TEMPLATE-RENDER-ERROR whose message is "Not a macro: ...".
+;;; Restarts as before (USE-VALUE a value, CONTINUE nothing / undefined).
+;;;
+;;; DATA MODEL (#28). TEMPLATE-MODULE-NAME (exported): the imported
+;;; template's name.
+;;;
+;;; VALIDATION. The profile is asked kind "op" with "block-ref"; the
+;;; built-in profiles permit it. :block takes only :scoped, once.
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -419,9 +504,10 @@
 
 (defparameter +ops+
   '(:text :value :element :attr :if :for :break :continue :let :call :block
-    :call-super :raise :set :set-attr :include :indent :render-source)
+    :call-super :raise :set :set-attr :include :indent :render-source :block-ref)
   "Op heads. :attr is an op only inside an :element's attribute list.
-:set and :set-attr are 0.2.0; :include, :indent and :render-source 0.3.0.")
+:set and :set-attr are 0.2.0; :include, :indent and :render-source 0.3.0;
+:block-ref 0.6.0.")
 
 (defparameter +expression-forms+
   '(:var :get :slice :op :neg :not :and :or :cond :filter :test :method :global
@@ -441,6 +527,16 @@
     (if (and (consp form) (cdr form) (%position-form-p last))
         (values (butlast form) (rest last))
         (values form nil))))
+
+(defun %block-parts (args)
+  "0.6.0: (values NAME SCOPED BODY) of a validated :block's arguments,
+(NAME [:scoped T-OR-NIL] . BODY). SCOPED defaults to T."
+  (let ((tail (rest args)) (scoped t))
+    (loop while (and (consp tail) (keywordp (car tail)))
+          do (when (eq (car tail) :scoped)
+               (setf scoped (cadr tail)))
+             (setf tail (cddr tail)))
+    (values (first args) scoped tail)))
 
 ;;; ---- Validator ----
 
@@ -605,12 +701,34 @@ VAR bound to the replacement."
              (%v-ops body cx))))
     (:call (%v-call ":call" args cx))
     (:block (%arity args 1 nil ":block")
-     (%need-string (first args) "a :block name")
-     (cons (first args) (%v-ops (rest args) (%vcx-with cx :in-block t))))
+            (%need-string (first args) "a :block name")
+            (let ((tail (rest args)) (options '()))
+              ;; 0.6.0: (:block NAME [:scoped T-OR-NIL] . BODY)
+              (loop while (and (consp tail) (keywordp (car tail)))
+                    do (unless (eq (car tail) :scoped)
+                         (%syntax ":block: unknown option ~S" (car tail)))
+                       (unless (consp (cdr tail))
+                         (%syntax ":block: ~S needs a value" (car tail)))
+                       (unless (member (cadr tail) '(t nil))
+                         (%syntax ":block :scoped must be T or NIL, got ~S" (cadr tail)))
+                       (when options
+                         (%syntax ":block: :scoped given twice"))
+                       (setf options (list :scoped (cadr tail))
+                             tail (cddr tail)))
+              (let ((scoped (getf options :scoped t)))
+                (list* (first args)
+                       (append options
+                               (%v-ops tail (if scoped
+                                                (%vcx-with cx :in-block t)
+                                                ;; unscoped: a loop and recursion boundary
+                                                (%vcx-with cx :in-block t :in-for nil :recursive nil))))))))
     (:call-super (%arity args 0 0 ":call-super")
      (unless (vcx-in-block cx)
        (%syntax "(:call-super) is allowed only inside a :block"))
      args)
+    (:block-ref (%arity args 1 1 ":block-ref")
+                (%need-string (first args) "a :block-ref name")
+                args)
     (:raise (%arity args 1 1 ":raise")
      (list (%v-expr (first args) cx)))
     ;; 0.2.0 (file header, NEW OPS)
@@ -623,15 +741,18 @@ VAR bound to the replacement."
            (%v-expr (third args) cx)))
     (:include (%arity args 1 nil ":include")
               (destructuring-bind (name &rest options) args
-                (%plist-check options '(:ignore-missing :blocks) ":include")
-                (unless (member (getf options :ignore-missing) '(t nil))
-                  (%syntax ":include :ignore-missing must be T or NIL, got ~S"
-                           (getf options :ignore-missing)))
+                (%plist-check options '(:ignore-missing :blocks :with-context :inherit-blocks)
+                              ":include")
+                (dolist (key '(:ignore-missing :with-context :inherit-blocks))
+                  (unless (member (getf options key) '(t nil))
+                    (%syntax ":include ~S must be T or NIL, got ~S" key (getf options key))))
+                (when (and (not (getf options :with-context t)) (getf options :blocks))
+                  (%syntax ":include :with-context NIL takes no :blocks"))
                 (list* (%v-expr name cx)
                        (loop for (k v) on options by #'cddr
                              collect k
                              collect (ecase k
-                                       (:ignore-missing v)
+                                       ((:ignore-missing :with-context :inherit-blocks) v)
                                        (:blocks (%v-overrides v cx)))))))
     (:indent (%arity args 1 nil ":indent")
              (cons (%v-expr (first args) cx) (%v-ops (rest args) cx)))

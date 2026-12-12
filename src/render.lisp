@@ -73,7 +73,12 @@ each an alist (name . function of the emitter).")
    (templates :initarg :templates :initform (make-hash-table :test 'equal)
               :reader render-context-templates
               :documentation "0.3.0: templates loaded or compiled from sources
-during this render, by (kind name-or-source syntax emitter-class)."))
+during this render, by (kind name-or-source syntax emitter-class).")
+   (root :initarg :root :initform nil :accessor render-context-root
+         :documentation "0.6.0: NIL in the render's own context. In a child
+context (%CHILD-CONTEXT), the context whose limits, counters and lifted
+limits count: the render's, or :RENDER for a module cached across renders
+(the render in progress, *RENDER-CONTEXT*)."))
   (:documentation "The CTX of a generated lambda: context data, scopes,
 undefined mode, limit counters. One per render."))
 
@@ -85,30 +90,51 @@ undefined mode, limit counters. One per render."))
                 unless (nth-value 2 (get-properties base (list key)))
                   append (list key value))))
 
+(defparameter +untrusted-include-depth+ 64
+  "0.6.0: the :include-depth of an :untrusted environment whose limits do
+not name the key (template-protocol#21).")
+
 (defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
   "A fresh RENDER-CONTEXT over DATA (0.3.0: any value; a mapping's names are
 variables) for ENV. 0.2.4: LIMITS, a plist, replaces ENV's limits key by key
-(a NIL value: no limit)."
-  (make-instance 'render-context :data data :environment env
-                                 :undefined (environment-undefined env)
-                                 :limits (if limits-p
-                                             (%merge-limits (environment-limits env) limits)
-                                             (environment-limits env))))
+(a NIL value: no limit). 0.6.0: with the :untrusted profile and no
+:include-depth key in either, :include-depth is +UNTRUSTED-INCLUDE-DEPTH+."
+  (let ((limits (if limits-p
+                    (%merge-limits (environment-limits env) limits)
+                    (environment-limits env))))
+    (when (and (eq (environment-profile env) :untrusted)
+               (not (nth-value 2 (get-properties limits '(:include-depth)))))
+      (setf limits (list* :include-depth +untrusted-include-depth+ limits)))
+    (make-instance 'render-context :data data :environment env
+                                   :undefined (environment-undefined env)
+                                   :limits limits)))
 
-(defun %child-context (ctx data frame)
-  "0.5.0: the RENDER-CONTEXT of a module imported in CTX's render: DATA and
-FRAME (its view, kept after the import so its macros see it), no block
-overrides; CTX's environment, undefined mode, limits, counters and template
-memo (shared), lifted limits (copied)."
+(defun %root (ctx)
+  "0.6.0: the context whose limits, counters and lifted limits CTX uses."
+  (let ((root (render-context-root ctx)))
+    (cond ((null root) ctx)
+          ((eq root :render)
+           (let ((render *render-context*))
+             (if (and render (not (eq render ctx))) (%root render) ctx)))
+          (t root))))
+
+(defun %child-context (ctx data frame &key detached)
+  "0.5.0: the RENDER-CONTEXT of a module imported in CTX's render (0.6.0: or
+of an include without context): DATA and FRAME (its view, kept after the
+import so its macros see it), no block overrides; CTX's environment,
+undefined mode and template memo. 0.6.0: limits, counters and lifted
+limits are its root's (%ROOT): CTX's render, or with DETACHED (a module
+cached across renders) the render in progress, with a memo of its own."
   (let ((child (make-instance 'render-context
                               :data data
                               :environment (render-context-environment ctx)
                               :undefined (render-context-undefined ctx)
                               :limits (render-context-limits ctx)
-                              :counters (render-context-counters ctx)
-                              :templates (render-context-templates ctx))))
-    (setf (render-context-frame child) frame
-          (render-context-lifted child) (render-context-lifted ctx))
+                              :root (if detached :render (%root ctx))
+                              :templates (if detached
+                                             (make-hash-table :test 'equal)
+                                             (render-context-templates ctx)))))
+    (setf (render-context-frame child) frame)
     child))
 
 (defun %resolve-mode ()

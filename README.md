@@ -33,6 +33,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.5.0**: macros as values, imports, dynamic `:extends` (#20). `(:import NAME &key with-context)` renders another template once and gives a `template-module`: its header macros and top-level `:set` names as exports (names starting with `_` stay private), its output as its string. `(:macro NAME)` gives a macro of this template as a `template-macro`. `:call` / `:call-expr` take an expression as callee; its value must be a `template-macro`. The header `:extends` may be an expression (a name or a list of names). Rules: the "0.5.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.6.0**: block and include options a front end selects (Jinja semantics), modules. `(:include NAME :inherit-blocks nil)` starts with no override layers (#21); `:with-context nil` renders it with no variables and no data (#24). `(:block NAME :scoped nil . BODY)` sees the template's top level and the data, not the locals around it (#22). `(:block-ref NAME)` renders the block's active definition through the whole chain (Jinja `self.NAME()`); `(:call-super)` with no next definition and an unknown `:block-ref` signal `template-render-error` (#23). `:untrusted` environments bound `:include-depth` at 64 unless the limits name it. A limit lifted inside a module or include holds for the whole render; `(:value module)` writes the module's capture result (no double escaping); modules imported without context are cached in a caching environment (#26). Rules: the "0.6.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.

@@ -37,6 +37,9 @@
 (defmethod template-string ((value t-safe))
   (t-safe-string value))
 
+(define-template-filter ("t-module-name" :safe t) (x)
+  (template-module-name x))
+
 (defvar *module-runs* 0)
 
 (define-template-global ("t-module-run" :safe t) ()
@@ -121,3 +124,26 @@
           (setf source '((:set "v" "two")))
           (ok (equal (nth-value 1 (runs env ir 1)) '("two"))
               (format nil "~A: a new source is a new module" m)))))))
+
+(deftest module-name-and-callee-errors
+  ;; #28: the module's name; #27: callee errors
+  (dolist (mode +modes+)
+    (let ((m (string-downcase mode))
+          (env (env :cache nil :loader (module-loader))))
+      (flet ((run (ir) (render ir :env env :mode mode :data (ctx "x" 1))))
+        (ok (equal (run '((:value (:filter "t-module-name" (:import "markup"))))) "markup")
+            (format nil "~A: template-module-name" m))
+        (let ((c (condition-of (lambda () (run '((:value (:call-expr (:var "x") ())))))
+                               'template-render-error)))
+          (ok (and c (stringp (template-error-message c))
+                   (search "Not a macro" (template-error-message c)))
+              (format nil "~A: a callee that is not a macro has a message" m)))
+        (dolist (ir '(((:value (:call-expr (:get (:import "markup") "nope") ())))
+                      ((:call (:var "nope") ()))))
+          (let ((c (condition-of (lambda () (run ir)) 'template-undefined-error)))
+            (ok (and c (equal (template-error-variable c) "nope"))
+                (format nil "~A: an undefined callee is undefined: ~S" m ir))))
+        (ok (equal (handler-bind ((template-undefined-error #'continue))
+                     (run '((:text "a") (:call (:var "nope") ()) (:text "b"))))
+                   "ab")
+            (format nil "~A: CONTINUE renders nothing" m))))))

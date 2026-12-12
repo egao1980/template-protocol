@@ -545,7 +545,8 @@ export. Callable from templates; closes over its template's top-level frame."))
     (prin1 (template-macro-name m) stream)))
 
 (defclass template-module ()
-  ((name :initarg :name :initform nil :reader %module-name)
+  ((name :initarg :name :initform nil :reader template-module-name
+         :documentation "0.6.0: exported (#28): the imported template's name.")
    (output :initarg :output :initform "" :reader %module-output
            :documentation "The captured output of the module's body.")
    (exports :initarg :exports :initform '() :reader %module-exports-alist
@@ -554,7 +555,7 @@ export. Callable from templates; closes over its template's top-level frame."))
 
 (defmethod print-object ((m template-module) stream)
   (print-unreadable-object (m stream :type t)
-    (prin1 (%module-name m) stream)))
+    (prin1 (template-module-name m) stream)))
 
 (defun %private-name-p (key)
   (and (stringp key) (plusp (length key)) (char= (char key 0) #\_)))
