@@ -35,6 +35,8 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.6.0**: block and include options a front end selects (Jinja semantics), modules. `(:include NAME :inherit-blocks nil)` starts with no override layers (#21); `:with-context nil` renders it with no variables and no data (#24). `(:block NAME :scoped nil . BODY)` sees the template's top level and the data, not the locals around it (#22). `(:block-ref NAME)` renders the block's active definition through the whole chain (Jinja `self.NAME()`); `(:call-super)` with no next definition and an unknown `:block-ref` signal `template-render-error` (#23). `:untrusted` environments bound `:include-depth` at 64 unless the limits name it. A limit lifted inside a module or include holds for the whole render; `(:value module)` writes the module's capture result (no double escaping); modules imported without context are cached in a caching environment (#26). Rules: the "0.6.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.7.0**: name lookup a front end selects (Jinja semantics). `(:include NAME :hide ("loop"))` (and `:import … :with-context t :hide …`) keeps those names of the include site from the included template; it reads them from the render data (#30). `(:call-name NAME (ARG...))` calls the variable NAME when bound (a `template-macro`), else the global NAME; neither is `template-undefined-error` (#31). `(:call-super)` with no next definition now signals `template-undefined-error` naming the block, message `there is no parent block called 'b'.` (was `template-render-error`; #32). Rules: the "0.7.0 ADDITIONS" section of `src/ir.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.
