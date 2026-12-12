@@ -14,6 +14,15 @@
 ;;; with FIND-SYMBOL in KEYWORD, never interned. No such keyword, or the
 ;;; function does not accept it: TEMPLATE-RENDER-ERROR at render time.
 ;;;
+;;; 0.10.0: the entry option REST-KEYWORDS (NIL, T or a list of strings;
+;;; anything else: TYPE-ERROR at registration, nothing registered). NIL: as
+;;; above. Otherwise every (:kw "name" EXPR) pair whose name is not in the
+;;; list (STRING=; T lists none) goes into one fresh EQUAL hash table per
+;;; call, key the name as written (case kept), a later duplicate winning;
+;;; the call is (fn positional... :rest-keywords TABLE [keyword value]...),
+;;; the table always passed (empty when there are no such pairs). Listed
+;;; names are passed as keywords, as above.
+;;;
 ;;; SAFE marks an entry the :untrusted profile allows (profiles.lisp).
 
 ;;;
@@ -53,7 +62,7 @@ functions default to it."
 (defvar *tests* (make-hash-table :test 'equal))
 (defvar *globals* (make-hash-table :test 'equal))
 (defvar *methods* (make-hash-table :test 'equal)
-  "name → list of (type function safe), most recent first.")
+  "name → list of (type function safe rest-keywords), most recent first.")
 
 (defun %check-name (name)
   (check-type name string)
@@ -80,92 +89,120 @@ functions default to it."
       (%environment-table environment kind t)
       (%global-table kind)))
 
-(defun %register (kind name function safe environment)
-  (setf (gethash (%check-name name) (%registry-table kind environment))
-        (cons function (and safe t)))
-  name)
+(defun %string-list-p (x)
+  "True when X is a proper list of strings."
+  (do ((tail x (cdr tail)))
+      ((atom tail) (null tail))
+    (unless (stringp (car tail)) (return nil))))
+
+(deftype %rest-keywords-option ()
+  '(or boolean (and cons (satisfies %string-list-p))))
+
+(defun %check-rest-keywords (rest-keywords)
+  "REST-KEYWORDS (NIL, T or a list of strings; a list is copied), or a
+TYPE-ERROR (STORE-VALUE restart)."
+  (check-type rest-keywords %rest-keywords-option "NIL, T or a list of strings")
+  (if (consp rest-keywords) (copy-list rest-keywords) rest-keywords))
+
+(defun %register (kind name function safe rest-keywords environment)
+  (let ((name (%check-name name))
+        (rest-keywords (%check-rest-keywords rest-keywords)))
+    (setf (gethash name (%registry-table kind environment))
+          (list function (and safe t) rest-keywords))
+    name))
 
 (defun %find (kind name environment)
-  "(values function safe-p): ENVIRONMENT's entry, else the global one."
+  "(values function safe-p rest-keywords): ENVIRONMENT's entry, else the global one."
   (let ((e (or (let ((table (%environment-table environment kind)))
                  (and table (gethash name table)))
                (gethash name (%global-table kind)))))
-    (if e (values (car e) (cdr e)) nil)))
+    (if e (values (first e) (second e) (third e)) nil)))
 
-(defun register-template-filter (name function &key safe environment)
+(defun register-template-filter (name function &key safe rest-keywords environment)
   "Register FUNCTION as the filter NAME, in ENVIRONMENT's registry or (NIL)
-the global one. Returns NAME."
-  (%register :filter name function safe environment))
+the global one. REST-KEYWORDS: NIL, T or a list of strings (header). Returns NAME."
+  (%register :filter name function safe rest-keywords environment))
 
 (defun find-template-filter (name &optional (environment (current-template-environment)))
-  "(values function safe-p) of the filter NAME (ENVIRONMENT's, else the
-global one), or NIL."
+  "(values function safe-p rest-keywords) of the filter NAME (ENVIRONMENT's,
+else the global one), or NIL."
   (%find :filter name environment))
 
-(defun register-template-test (name function &key safe environment)
+(defun register-template-test (name function &key safe rest-keywords environment)
   "Register FUNCTION as the test NAME, in ENVIRONMENT's registry or (NIL)
-the global one. Returns NAME."
-  (%register :test name function safe environment))
+the global one. REST-KEYWORDS: NIL, T or a list of strings (header). Returns NAME."
+  (%register :test name function safe rest-keywords environment))
 
 (defun find-template-test (name &optional (environment (current-template-environment)))
-  "(values function safe-p) of the test NAME (ENVIRONMENT's, else the
-global one), or NIL."
+  "(values function safe-p rest-keywords) of the test NAME (ENVIRONMENT's,
+else the global one), or NIL."
   (%find :test name environment))
 
-(defun register-template-global (name function &key safe environment)
+(defun register-template-global (name function &key safe rest-keywords environment)
   "Register FUNCTION as the global NAME, in ENVIRONMENT's registry or (NIL)
-the global one. Returns NAME."
-  (%register :global name function safe environment))
+the global one. REST-KEYWORDS: NIL, T or a list of strings (header). Returns NAME."
+  (%register :global name function safe rest-keywords environment))
 
 (defun find-template-global (name &optional (environment (current-template-environment)))
-  "(values function safe-p) of the global NAME (ENVIRONMENT's, else the
-global one), or NIL."
+  "(values function safe-p rest-keywords) of the global NAME (ENVIRONMENT's,
+else the global one), or NIL."
   (%find :global name environment))
 
-(defun register-template-method (type name function &key safe environment)
+(defun register-template-method (type name function &key safe rest-keywords environment)
   "Register FUNCTION as the method NAME on objects of the Lisp TYPE, in
-ENVIRONMENT's registry or (NIL) the global one. Returns NAME."
+ENVIRONMENT's registry or (NIL) the global one. REST-KEYWORDS: NIL, T or a
+list of strings (header). Returns NAME."
   (%check-name name)
-  (let* ((table (%registry-table :method environment))
+  (let* ((rest-keywords (%check-rest-keywords rest-keywords))
+         (table (%registry-table :method environment))
          (entries (remove type (gethash name table) :key #'first :test #'equal)))
-    (setf (gethash name table) (cons (list type function (and safe t)) entries)))
+    (setf (gethash name table)
+          (cons (list type function (and safe t) rest-keywords) entries)))
   name)
 
 (defun find-template-method (object name &optional (environment (current-template-environment)))
-  "(values function safe-p) of the method NAME for OBJECT (the most recently
-registered entry whose type OBJECT is of, ENVIRONMENT's entries before the
-global ones), or NIL. With OBJECT :ANY, the first entry of NAME whatever its
-type (the validator's question: is NAME known?)."
+  "(values function safe-p rest-keywords) of the method NAME for OBJECT (the
+most recently registered entry whose type OBJECT is of, ENVIRONMENT's entries
+before the global ones), or NIL. With OBJECT :ANY, the first entry of NAME
+whatever its type (the validator's question: is NAME known?)."
   (let* ((table (%environment-table environment :method))
          (entries (append (and table (gethash name table))
                           (gethash name *methods*)))
          (entry (if (eq object :any)
                     (first entries)
                     (find-if (lambda (e) (typep object (first e))) entries))))
-    (if entry (values (second entry) (third entry)) nil)))
+    (if entry (values (second entry) (third entry) (fourth entry)) nil)))
 
 (defun %name-and-options (spec)
   (if (consp spec) (values (first spec) (rest spec)) (values spec nil)))
 
 (defmacro define-template-filter (name-and-options lambda-list &body body)
-  "(define-template-filter (NAME &key safe) LAMBDA-LIST . BODY), or NAME alone."
+  "(define-template-filter (NAME &key safe rest-keywords) LAMBDA-LIST . BODY),
+or NAME alone. Option forms are evaluated."
   (multiple-value-bind (name options) (%name-and-options name-and-options)
     `(register-template-filter ,name (lambda ,lambda-list ,@body)
-                               :safe ,(getf options :safe))))
+                               :safe ,(getf options :safe)
+                               :rest-keywords ,(getf options :rest-keywords))))
 
 (defmacro define-template-test (name-and-options lambda-list &body body)
-  "(define-template-test (NAME &key safe) LAMBDA-LIST . BODY), or NAME alone."
+  "(define-template-test (NAME &key safe rest-keywords) LAMBDA-LIST . BODY),
+or NAME alone. Option forms are evaluated."
   (multiple-value-bind (name options) (%name-and-options name-and-options)
     `(register-template-test ,name (lambda ,lambda-list ,@body)
-                             :safe ,(getf options :safe))))
+                             :safe ,(getf options :safe)
+                             :rest-keywords ,(getf options :rest-keywords))))
 
 (defmacro define-template-global (name-and-options lambda-list &body body)
-  "(define-template-global (NAME &key safe) LAMBDA-LIST . BODY), or NAME alone."
+  "(define-template-global (NAME &key safe rest-keywords) LAMBDA-LIST . BODY),
+or NAME alone. Option forms are evaluated."
   (multiple-value-bind (name options) (%name-and-options name-and-options)
     `(register-template-global ,name (lambda ,lambda-list ,@body)
-                               :safe ,(getf options :safe))))
+                               :safe ,(getf options :safe)
+                               :rest-keywords ,(getf options :rest-keywords))))
 
-(defmacro define-template-method ((type name &key safe) lambda-list &body body)
-  "(define-template-method (TYPE NAME &key safe) LAMBDA-LIST . BODY). The
-first parameter of LAMBDA-LIST receives the object."
-  `(register-template-method ',type ,name (lambda ,lambda-list ,@body) :safe ,safe))
+(defmacro define-template-method ((type name &key safe rest-keywords) lambda-list &body body)
+  "(define-template-method (TYPE NAME &key safe rest-keywords) LAMBDA-LIST .
+BODY). The first parameter of LAMBDA-LIST receives the object. Option forms
+are evaluated."
+  `(register-template-method ',type ,name (lambda ,lambda-list ,@body)
+                             :safe ,safe :rest-keywords ,rest-keywords))

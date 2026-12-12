@@ -351,16 +351,35 @@ existing one (FIND-SYMBOL in KEYWORD); none: an error (render error)."
         collect keyword
         collect value))
 
+(defun %entry-keyword-arguments (rest-keywords names-and-values)
+  "The keyword tail for an entry with the option REST-KEYWORDS (registries.lisp
+header). NIL: (%KEYWORD-ARGUMENTS NAMES-AND-VALUES). Otherwise :REST-KEYWORDS
+and one fresh EQUAL table of the pairs whose name is not listed (later duplicate
+wins), then the listed pairs as keywords, the later of a duplicate first."
+  (if (null rest-keywords)
+      (%keyword-arguments names-and-values)
+      (let ((table (make-hash-table :test 'equal))
+            (listed '()))
+        (loop for (name value) on names-and-values by #'cddr
+              do (if (and (consp rest-keywords)
+                          (member name rest-keywords :test #'string=))
+                     (setf listed (list* name value listed))
+                     (setf (gethash name table) value)))
+        (list* :rest-keywords table (%keyword-arguments listed)))))
+
 (defun %call-entry (env kind name args keyword-args)
   "Call the registry entry NAME of KIND (:filter :test :global :method),
 resolved in ENV's registries then the global ones, with the positional ARGS
 (for :method the object first) and KEYWORD-ARGS (a flat list of name strings
-and values). Errors: TEMPLATE-RENDER-ERROR."
-  (let ((fn (ecase kind
-              (:filter (find-template-filter name env))
-              (:test (find-template-test name env))
-              (:global (find-template-global name env))
-              (:method (find-template-method (first args) name env)))))
+and values), passed as the entry's REST-KEYWORDS option says
+(%ENTRY-KEYWORD-ARGUMENTS). Errors: TEMPLATE-RENDER-ERROR."
+  (multiple-value-bind (fn safe-p rest-keywords)
+      (ecase kind
+        (:filter (find-template-filter name env))
+        (:test (find-template-test name env))
+        (:global (find-template-global name env))
+        (:method (find-template-method (first args) name env)))
+    (declare (ignore safe-p))
     (if (null fn)
         (%render-error (make-condition 'simple-error
                                        :format-control "No template ~(~A~) ~S~@[ for ~S~]"
@@ -369,7 +388,8 @@ and values). Errors: TEMPLATE-RENDER-ERROR."
         (let ((value (block entry
                        (let ((*entry-exit* (lambda (v) (return-from entry v))))
                          (%guarded (lambda ()
-                                     (apply fn (append args (%keyword-arguments keyword-args)))))))))
+                                     (apply fn (append args (%entry-keyword-arguments
+                                                             rest-keywords keyword-args)))))))))
           (if (eq kind :test) (and value t) value)))))
 
 (defun %split-call-args (args)
