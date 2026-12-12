@@ -562,6 +562,28 @@
 ;;;   EMITTER forwards it to its target.
 
 
+;;; ===================== 0.9.0 ADDITIONS (normative) =====================
+;;;
+;;; HIDE SCOPE :loop (#39)
+;;;   (:include NAME ... :hide (NAME...) :hide-scope :loop), same on
+;;;   (:import NAME :with-context T :hide (NAME...) :hide-scope :loop):
+;;;   only the bindings a :for makes (its targets and "loop") inside the
+;;;   running template are hidden. The lookup goes on past them: a :let,
+;;;   :set or macro parameter around the :for (or inside it) is seen, then
+;;;   the view the template was given, then the render data. Jinja: an
+;;;   include / import with context never gets a for's own loop, but a
+;;;   {% with loop = ... %} around the for is passed. VALIDATION: as 0.8.0,
+;;;   SCOPE one of :all, :inner, :loop.
+;;;
+;;; OPERAND TYPE ERRORS (#40)
+;;;   + - * / // % ** and :neg on values of the wrong type signal
+;;;   TEMPLATE-RENDER-ERROR whose cause is a TYPE-ERROR reporting by type
+;;;   name, as Jinja: "unsupported operand type(s) for +: 'str' and 'int'",
+;;;   "bad operand type for unary -: 'str'". Type names: int, float, str,
+;;;   bool, NoneType, list, dict, Undefined, else the class name downcased.
+;;;   No printed object.
+
+
 ;;; ---- Dynamic state shared by the validator, generated code and the
 ;;; interpreter: the template name and the nearest enclosing position. ----
 
@@ -725,7 +747,7 @@ VAR bound to the replacement."
 (defun %v-hide (options with-context what)
   "0.7.0: the :hide option of :include / :import: given at most once, a list
 of strings, only with context. 0.8.0: :hide-scope :all or :inner, at most
-once, only with :hide."
+once, only with :hide. 0.9.0: or :loop."
   (let ((n (loop for (k nil) on options by #'cddr count (eq k :hide)))
         (s (loop for (k nil) on options by #'cddr count (eq k :hide-scope))))
     (when (> n 1)
@@ -735,8 +757,8 @@ once, only with :hide."
     (when (and (= s 1) (/= n 1))
       (%syntax "~A :hide-scope needs :hide" what))
     (when (= s 1)
-      (unless (member (getf options :hide-scope) '(:all :inner))
-        (%syntax "~A :hide-scope must be :ALL or :INNER, got ~S" what
+      (unless (member (getf options :hide-scope) '(:all :inner :loop))
+        (%syntax "~A :hide-scope must be :ALL, :INNER or :LOOP, got ~S" what
                  (getf options :hide-scope))))
     (when (= n 1)
       (let ((names (getf options :hide)))

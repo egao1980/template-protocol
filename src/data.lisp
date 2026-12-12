@@ -242,7 +242,8 @@ TEMPLATE-ITEMS (so a backend sequence needs only that method).")
 
 (defstruct (%frame (:constructor %make-frame (parent &optional vars)))
   (parent nil)
-  (vars '()))                           ; alist name → value
+  (vars '())                            ; alist name → value
+  (for-names '()))                      ; 0.9.0: the names a :for binds here
 
 (defun %frame-set (frame name value)
   "Bind NAME to VALUE in FRAME itself (replacing an earlier binding there)."
@@ -257,28 +258,58 @@ TEMPLATE-ITEMS (so a backend sequence needs only that method).")
 goes on at FRAME (the template's top-level frame)."
   (frame nil))
 
-(defun %frame-find (frame name)
+(defstruct (%hidden-for (:constructor %hidden-for (frame top)))
+  "0.9.0: the value of a hidden name under :hide-scope :loop: the search
+goes on at FRAME, passing over the bindings a :for made up to TOP (the
+template's top-level frame)."
+  (frame nil)
+  (top nil))
+
+(defun %frame-find (frame name &optional skip)
   "(values value found-p) of NAME in FRAME's chain, innermost first. 0.7.0:
 a binding to %HIDDEN (an :include's :hide) ends the search: not found.
-0.8.0: a binding to a %HIDDEN-TO goes on at its frame."
+0.8.0: a binding to a %HIDDEN-TO goes on at its frame. 0.9.0: SKIP (a
+frame, or :ALL): up to and including that frame, a binding a :for made is
+passed over; a %HIDDEN-FOR goes on that way at its frame."
   (loop for f = frame then (%frame-parent f)
         while f
         do (let ((cell (assoc name (%frame-vars f) :test #'string=)))
-             (when cell
+             (when (and cell
+                        (not (and skip (member name (%frame-for-names f) :test #'string=))))
                (let ((v (cdr cell)))
                  (return (cond ((eq v '%hidden) (values nil nil))
                                ((%hidden-to-p v) (%frame-find (%hidden-to-frame v) name))
+                               ((%hidden-for-p v)
+                                (%frame-find (%hidden-for-frame v) name
+                                             (or (%hidden-for-top v) :all)))
                                (t (values v t)))))))
+           (when (eq f skip) (setf skip nil))
         finally (return (values nil nil))))
 
 (defun %hide-names (frame names &optional (scope :all) top)
   "0.7.0: FRAME, or (NAMES given) a frame on it binding each of NAMES to
 %HIDDEN: lookups through it do not see FRAME's bindings of NAMES and go on
 to the render data. 0.8.0: SCOPE :inner: they go on at TOP (the template's
-top-level frame), so only bindings inside it are hidden."
+top-level frame), so only bindings inside it are hidden. 0.9.0: SCOPE
+:loop: they go on at FRAME past the bindings a :for made inside TOP."
   (if names
-      (let ((marker (if (eq scope :inner) (%hidden-to top) '%hidden)))
+      (let ((marker (case scope
+                      (:inner (%hidden-to top))
+                      (:loop (%hidden-for frame top))
+                      (t '%hidden))))
         (%make-frame frame (mapcar (lambda (n) (cons n marker)) names)))
+      frame))
+
+(defun %hide-for-values (frame view pairs)
+  "0.9.0: generated code, :hide-scope :loop: FRAME, or (PAIRS given) a frame
+on it binding each NAME of PAIRS ((NAME . VALUE)…) to VALUE, its value
+outside the :for loops that bind it. VALUE the unset marker: the lookup
+goes on at VIEW (the template's view)."
+  (if pairs
+      (%make-frame frame (mapcar (lambda (p)
+                                   (cons (car p)
+                                         (if (eq (cdr p) '%unset) (%hidden-to view) (cdr p))))
+                                 pairs))
       frame))
 
 (defmacro %with-context-slots ((ctx &rest accessor-values) &body body)

@@ -102,6 +102,60 @@
    :loader (lookup-loader "mid" '((:for ("x" (:list 2))
                                         ((:include "x-loop" :hide ("loop") :hide-scope :inner)))))))
 
+;;; ---- #39: :hide-scope :loop (0.9.0) ----
+;;; Jinja 3.1.6: only a for's own loop is kept from an include / import with
+;;; context; a {% with loop %} around the for is passed.
+
+(deftest include-hide-scope-loop
+  (check-include-rows
+   `(("{% with loop = 'W' %}{% for x in [1] %}{% include 'x-loop' %}..."
+      ((:let (("loop" "W")) (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :loop)))))
+      "[1|W]" ,(ctx "loop" "D"))
+     (":inner skips the :let (0.8.0)"
+      ((:let (("loop" "W")) (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :inner)))))
+      "[1|D]" ,(ctx "loop" "D"))
+     ("a top-level :set"
+      ((:set "loop" "S") (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :loop))))
+      "[1|S]" ,(ctx "loop" "D"))
+     ("a :let inside the for"
+      ((:for ("x" (:list 1)) ((:let (("loop" "W")) (:include "x-loop" :hide ("loop") :hide-scope :loop)))))
+      "[1|W]" ,(ctx "loop" "D"))
+     ("nested loops, no binding: the render data"
+      ((:for ("y" (:list 1)) ((:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :loop))))))
+      "[1|D]" ,(ctx "loop" "D"))
+     ("nested loops under a :let"
+      ((:let (("loop" "W"))
+             (:for ("y" (:list 1)) ((:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :loop)))))))
+      "[1|W]" ,(ctx "loop" "D"))
+     ("a :let between two loops"
+      ((:for ("y" (:list 1))
+             ((:let (("loop" "W"))
+                    (:for ("x" (:list 1)) ((:include "x-loop" :hide ("loop") :hide-scope :loop)))))))
+      "[1|W]" ,(ctx "loop" "D"))
+     ("an include in an include"
+      ((:let (("loop" "W")) (:for ("x" (:list 1)) ((:include "mid-loop" :hide ("loop") :hide-scope :loop)))))
+      "[2|W]" ,(ctx "loop" "D"))
+     ("inside a macro"
+      (:template (:macros (("m" () (:let (("loop" "W"))
+                                         (:for ("x" (:list 1))
+                                               ((:include "x-loop" :hide ("loop") :hide-scope :loop)))))))
+                 (:call "m" ()))
+      "[1|W]" ,(ctx "loop" "D"))
+     ("a hidden for target"
+      ((:let (("x" "W")) (:for ("x" (:list 1)) ((:include "y-x" :hide ("x") :hide-scope :loop)))))
+      "[W]")
+     ("other names stay visible"
+      ((:let (("y" 2)) (:for ("x" (:list 1)) ((:include "y" :hide ("loop") :hide-scope :loop)))))
+      "[2]")
+     (":import with context"
+      ((:let (("loop" "W"))
+             (:for ("x" (:list 1))
+                   ((:value (:get (:import "v-loop" :with-context t :hide ("loop") :hide-scope :loop) "v"))))))
+      "W" ,(ctx "loop" "D")))
+   :loader (lookup-loader "mid-loop" '((:for ("x" (:list 2))
+                                             ((:include "x-loop" :hide ("loop") :hide-scope :loop))))
+                          "y-x" '((:text "[") (:value (:var "x" :default "none")) (:text "]")))))
+
 ;;; ---- #31: (:call-name NAME (ARG...)) ----
 
 (defparameter +m-macros+
@@ -212,6 +266,8 @@
                 ((:value (:import "i" :with-context t :hide (:var "x"))))
                 ;; 0.8.0 :hide-scope (#35)
                 ((:include "i" :hide ("loop") :hide-scope :outer))
+                ((:value (:import "i" :with-context nil :hide ("loop") :hide-scope :loop)))
+                ((:include "i" :hide-scope :loop))
                 ((:include "i" :hide-scope :inner))
                 ((:include "i" :hide ("loop") :hide-scope :inner :hide-scope :all))
                 ((:value (:import "i" :with-context t :hide-scope :inner)))
@@ -224,6 +280,8 @@
   (dolist (ir '(((:include "i" :hide ("loop")))
                 ((:include "i" :hide ()))
                 ((:include "i" :hide ("loop") :hide-scope :inner))
+                ((:value (:import "i" :with-context t :hide ("loop") :hide-scope :loop)))
+                ((:include "i" :hide ("loop") :hide-scope :loop))
                 ((:value (:import "i" :with-context t :hide ("loop"))))
                 ((:value (:import "i" :with-context t :hide ("loop") :hide-scope :all)))
                 ((:value (:call-name "m" ())))

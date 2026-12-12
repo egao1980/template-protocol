@@ -64,6 +64,33 @@
                       'template-limit-exceeded)
         (format nil "~(~A~): the default + keeps :value-size" mode))))
 
+;;; ---- #40: operand type errors read as Jinja's (0.9.0) ----
+
+(defclass op-probe () ())
+
+(deftest operand-type-messages
+  (dolist (mode +modes+)
+    (loop for (ir expected) in
+          `((((:value (:op "+" "a" 1))) "unsupported operand type(s) for +: 'str' and 'int'")
+            (((:value (:op "-" (:list 1) 1))) "unsupported operand type(s) for -: 'list' and 'int'")
+            (((:value (:op "*" 1.5 "a"))) "unsupported operand type(s) for *: 'float' and 'str'")
+            (((:value (:op "/" 1 (:var "n")))) "unsupported operand type(s) for /: 'int' and 'NoneType'")
+            (((:value (:op "//" (:var "o") 2))) "unsupported operand type(s) for //: 'op-probe' and 'int'")
+            (((:value (:op "%" 1 (:var "o")))) "unsupported operand type(s) for %: 'int' and 'op-probe'")
+            (((:value (:op "**" "a" 2))) "unsupported operand type(s) for **: 'str' and 'int'")
+            (((:value (:op "+" (:var "o") 1))) "unsupported operand type(s) for +: 'op-probe' and 'int'")
+            (((:value (:neg "a"))) "bad operand type for unary -: 'str'"))
+          do (let ((c (condition-of (lambda ()
+                                      (render ir :data (ctx "o" (make-instance 'op-probe) "n" :null)
+                                                 :mode mode))
+                                    'template-render-error)))
+               (ok (and c
+                        (typep (template-error-cause c) 'type-error)
+                        (search expected (princ-to-string c))
+                        (not (search "#<" (princ-to-string c))))
+                   (format nil "~(~A~): ~S → ~A (got ~A)" mode ir expected
+                           (and c (princ-to-string c))))))))
+
 ;;; ---- #37: EMITTER-ATTRIBUTE-VALUE ----
 
 (defclass parts-builder (list-builder) ()

@@ -98,9 +98,41 @@ CONTINUE skips the op."
 (defun %wrong-type (datum expected)
   (error 'type-error :datum datum :expected-type expected))
 
-(defun %numbers (a b)
-  (unless (numberp a) (%wrong-type a 'number))
-  (unless (numberp b) (%wrong-type b 'number)))
+(define-condition %operand-type-error (type-error)
+  ((operator :initarg :operator :reader %operand-operator)
+   (operands :initarg :operands :reader %operand-operands))
+  (:documentation "0.9.0 (#40): an arithmetic operator on a value of the
+wrong type. A TYPE-ERROR (datum the bad operand, expected NUMBER) that
+reports as Jinja does, by type name: no printed object.")
+  (:report (lambda (c s)
+             (let ((names (mapcar #'%value-type-name (%operand-operands c))))
+               (if (rest names)
+                   (format s "unsupported operand type(s) for ~A: '~A' and '~A'"
+                           (%operand-operator c) (first names) (second names))
+                   (format s "bad operand type for unary ~A: '~A'"
+                           (%operand-operator c) (first names)))))))
+
+(defun %value-type-name (x)
+  "0.9.0: the Python / Jinja type name of X for an error message: int,
+float, str, bool, NoneType, list, dict, Undefined; another object: its
+class name, downcased (never its printed form)."
+  (cond ((integerp x) "int")
+        ((realp x) "float")
+        ((numberp x) "complex")
+        ((or (stringp x) (characterp x)) "str")
+        ((or (eq x t) (null x)) "bool")
+        ((json-protocol:null-p x) "NoneType")
+        ((template-undefined-p x) "Undefined")
+        ((or (vectorp x) (consp x)) "list")
+        ((or (hash-table-p x) (template-dict-p x)) "dict")
+        ((symbolp x) (string-downcase (symbol-name x)))
+        (t (string-downcase (symbol-name (class-name (class-of x)))))))
+
+(defun %numbers (a b &optional (operator "+"))
+  "A and B numbers, else %OPERAND-TYPE-ERROR naming OPERATOR (0.9.0)."
+  (unless (and (numberp a) (numberp b))
+    (error '%operand-type-error :datum (if (numberp a) b a) :expected-type 'number
+                                :operator operator :operands (list a b))))
 
 ;;; 0.2.4 limits (environment.lisp): :value-size for the strings and
 ;;; sequences "*", "+" and "~" build, :integer-digits for the integers "*"
@@ -133,7 +165,7 @@ CONTINUE skips the op."
          (concatenate 'simple-vector a b))
         (t (%numbers a b))))
 
-(defun %op-sub (a b) (%numbers a b) (- a b))
+(defun %op-sub (a b) (%numbers a b "-") (- a b))
 
 (defun %op-mul (a b)
   (cond ((and (numberp a) (numberp b))
@@ -142,22 +174,22 @@ CONTINUE skips the op."
         ((and (stringp a) (integerp b))
          (check-template-limit :value-size (* (length a) (max b 0)))
          (with-output-to-string (s) (loop repeat b do (write-string a s))))
-        (t (%numbers a b))))
+        (t (%numbers a b "*"))))
 
 (defun %op-div (a b)
-  (%numbers a b)
+  (%numbers a b "/")
   (let ((r (/ a b)))
     (if (floatp r) r (float r 1d0))))
 
 (defun %op-floordiv (a b)
-  (%numbers a b)
+  (%numbers a b "//")
   (let ((q (floor a b)))
     (if (and (integerp a) (integerp b)) q (float q 1d0))))
 
-(defun %op-mod (a b) (%numbers a b) (mod a b))
+(defun %op-mod (a b) (%numbers a b "%") (mod a b))
 
 (defun %op-pow (a b)
-  (%numbers a b)
+  (%numbers a b "**")
   (when (and (integerp a) (integerp b)) (%check-power-digits a b))
   (expt a b))
 
@@ -256,7 +288,9 @@ sequence defines its own method (see also TEMPLATE-ITEMS).")
   (and (template-contains-p container item) t))
 
 (defun %op-neg (x)
-  (unless (numberp x) (%wrong-type x 'number))
+  (unless (numberp x)
+    (error '%operand-type-error :datum x :expected-type 'number
+                                :operator "-" :operands (list x)))
   (- x))
 
 (defparameter +operator-functions+

@@ -630,7 +630,8 @@ macro and caller parameters), an EQUAL hash set."
   (rec nil)            ; (function . depth-variable) of the recursive :for
   (syntax nil)         ; 0.3.0: the template's header :syntax
   (hoisted '())        ; 0.6.0: ((block-core . labels-function-name)…), unscoped blocks
-  (top-fn nil))        ; 0.6.0: the LABELS function giving the top-level frame        ; 0.3.0: the template's header :syntax           ; (function . depth-variable) of the recursive :for
+  (top-fn nil)         ; 0.6.0: the LABELS function giving the top-level frame
+  (for-outer '()))     ; 0.9.0: ((name . form)…) of names a :for binds: the value outside it
 
 (defun %gcx-copy (g &key (proto nil proto-p) (brk nil brk-p) (cont nil cont-p)
                          (emitter nil emitter-p) (caller nil caller-p) (rec nil rec-p))
@@ -649,19 +650,23 @@ macro and caller parameters), an EQUAL hash set."
       (setf (gethash name (gcx-syms g)) (make-symbol name))))
 
 (defun %gcx-bind (g name definite)
-  "G with NAME visible; DEFINITE: it surely holds a value."
+  "G with NAME visible; DEFINITE: it surely holds a value. 0.9.0: NAME's
+binding is no :for's (FOR-OUTER loses it)."
   (let ((new (%copy-gcx g)))
     (setf (gcx-visible new) (adjoin name (gcx-visible g) :test #'string=)
           (gcx-definite new) (if definite
                                  (adjoin name (gcx-definite g) :test #'string=)
-                                 (remove name (gcx-definite g) :test #'string=)))
+                                 (remove name (gcx-definite g) :test #'string=))
+          (gcx-for-outer new) (remove name (gcx-for-outer g) :key #'car :test #'string=))
     new))
 
-(defun %gen-scope (bindings set-names body g)
+(defun %gen-scope (bindings set-names body g &key for-outer)
   "LET* of one frame. BINDINGS: ((name generator definite)…), GENERATOR a
 function of the gcx (the earlier bindings visible) giving the init form;
 then SET-NAMES not among them, from the outer variable or the unset marker.
-BODY: a function of the extended gcx giving the body forms."
+BODY: a function of the extended gcx giving the body forms. 0.9.0:
+FOR-OUTER ((name . form)…): BINDINGS are a :for's; each FORM gives the
+name's value outside it (:hide-scope :loop)."
   (let ((clauses '()) (vars '()))
     (loop for (name generator definite) in bindings
           do (push `(,(%sym g name) ,(funcall generator g)) clauses)
@@ -675,15 +680,18 @@ BODY: a function of the extended gcx giving the body forms."
           (setf g (%gcx-bind g name (and outer
                                          (member name (gcx-definite g) :test #'string=)
                                          t))))))
+    (when for-outer
+      (setf g (%copy-gcx g)
+            (gcx-for-outer g) (append for-outer (gcx-for-outer g))))
     `(let* ,(reverse clauses)
        (declare (ignorable ,@vars))
        ,@(funcall body g))))
 
-(defun %gen-frame (bindings ops g)
+(defun %gen-frame (bindings ops g &key for-outer)
   "A frame whose body is OPS (see %GEN-SCOPE); its value is NIL."
   (%gen-scope bindings (%frame-set-names ops)
               (lambda (g) (append (%gen-ops ops g) (list nil)))
-              g))
+              g :for-outer for-outer))
 
 (defun %param-bindings (params positional keywords)
   "%GEN-SCOPE bindings of macro or caller PARAMS from the variables
@@ -810,10 +818,20 @@ ITEM) and, when LOOP is a variable, \"loop\"."
 
 (defun %gen-hidden-view (hide scope g)
   "0.7.0: the view an :include / :import with context passes: the snapshot,
-with HIDE hidden. 0.8.0: SCOPE :inner goes on at the top-level frame."
+with HIDE hidden. 0.8.0: SCOPE :inner goes on at the top-level frame.
+0.9.0: SCOPE :loop: a name a :for binds here takes its value outside the
+loops (FOR-OUTER); other names are as in the snapshot."
   (cond ((null hide) (%gen-snapshot g))
         ((eq scope :inner)
          `(%hide-names ,(%gen-snapshot g) ',hide :inner (,(gcx-top-fn g))))
+        ((eq scope :loop)
+         (let ((pairs (loop for n in hide
+                            for e = (assoc n (gcx-for-outer g) :test #'string=)
+                            when e collect `(cons ',n ,(cdr e)))))
+           (if pairs
+               `(%hide-for-values ,(%gen-snapshot g) (render-context-frame ,(gcx-ctx g))
+                                  (list ,@pairs))
+               (%gen-snapshot g))))
         (t `(%hide-names ,(%gen-snapshot g) ',hide))))
 
 (defun %gen-overrides (blocks g)
@@ -854,6 +872,22 @@ template's value syntax."
            (iterable (gensym "ITERABLE"))
            (depth (gensym "DEPTH"))
            (em (if recursive (gensym "EMITTER") (gcx-emitter g)))
+           ;; 0.9.0: each bound name's value outside the loop (:hide-scope :loop)
+           (saved '())
+           (outer (loop for name in (append (if (stringp targets) (list targets) targets)
+                                            (list "loop"))
+                        unless (assoc name acc :test #'string=)
+                          collect (cons name
+                                        (let ((e (assoc name (gcx-for-outer g) :test #'string=)))
+                                          (cond (e (cdr e))
+                                                ((member name (gcx-visible g) :test #'string=)
+                                                 (let ((v (gensym "OUTER")))
+                                                   (push `(,v ,(%sym g name)) saved)
+                                                   v))
+                                                (t ''%unset))))
+                          into acc
+                        finally (return acc)))
+           (target-outer (remove "loop" outer :key #'car :test #'string=))
            ;; A recursive level may run into a capture emitter: GF events.
            (level (if recursive
                       (%gcx-copy g :emitter em :proto nil :rec (cons fn depth))
@@ -866,19 +900,25 @@ template's value syntax."
                                              `(lambda (,item)
                                                 ,(%gen-scope (%for-bindings targets item nil) '()
                                                              (lambda (g) (list (%gen-expr filter g)))
-                                                             level)))
+                                                             level :for-outer target-outer)))
                                        (lambda (,item ,lo)
                                          (block ,cont
-                                           ,(%gen-frame (%for-bindings targets item lo) body inner))
+                                           ,(%gen-frame (%for-bindings targets item lo) body inner
+                                                        :for-outer outer))
                                          nil))
                        ,(%gen-frame '() else level))
-                     nil))))
-      (if recursive
-          `(labels ((,fn (,iterable ,depth ,em)
-                      (declare (ignorable ,depth))
-                      ,(funcall run iterable depth)))
-             (,fn ,(%gen-expr iter g) 1 ,(gcx-emitter g)))
-          (funcall run (%gen-expr iter g) 1)))))
+                     nil)))
+           (code (if recursive
+                     `(labels ((,fn (,iterable ,depth ,em)
+                                 (declare (ignorable ,depth))
+                                 ,(funcall run iterable depth)))
+                        (,fn ,(%gen-expr iter g) 1 ,(gcx-emitter g)))
+                     (funcall run (%gen-expr iter g) 1))))
+      (if saved
+          `(let ,(reverse saved)
+             (declare (ignorable ,@(mapcar #'first saved)))
+             ,code)
+          code))))
 
 (defun %gen-call (a g emitter &optional macro)
   "A macro call (:call, or the call inside :call-expr) rendering to the
@@ -1343,6 +1383,9 @@ runs in a frame on the block site's frame, with this template's macros
                              for i from 0
                              do (%frame-set f target (%target-value item i))))
                    (when lo (%frame-set f "loop" lo))
+                   ;; 0.9.0: :hide-scope :loop passes over these
+                   (setf (%frame-for-names f)
+                         (append (if (stringp targets) (list targets) targets) (and lo (list "loop"))))
                    f))
                (run (iterable depth em)
                  (%with-context-slots (ctx (render-context-recurse
