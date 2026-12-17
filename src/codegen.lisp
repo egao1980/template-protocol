@@ -54,9 +54,14 @@ during a render (or EVALUATE-EXPRESSION), signal TEMPLATE-LIMIT-EXCEEDED
 when COUNT is over the render's limit KEY (a limits plist key, see
 environment.lisp). CONTINUE lifts that limit for the rest of the render, as
 for the core's own limits. Returns NIL; does nothing outside a render or
-when KEY is unlimited. Call it before building the value."
+when KEY is unlimited. Call it before building the value. 0.12.0 (#51):
+COUNT for :VALUE-SIZE also adds to the render's :TOTAL-VALUE-SIZE, checked
+the same way, so the sum of the values a render builds is bounded too."
   (let ((ctx *render-context*))
-    (when ctx (%limit ctx key count)))
+    (when ctx
+      (%limit ctx key count)
+      (when (eq key :value-size)
+        (%count ctx :total-value-size count))))
   nil)
 
 (defun %count (ctx key &optional (n 1))

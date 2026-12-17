@@ -190,15 +190,23 @@ their own methods on this GF; there is no slot or Lisp-level access, so
             ((string= key "depth0") (values (1- (template-loop-depth object)) t))
             (t (%missing key))))))
 
+(defun %item-key (key)
+  "0.12.0 (#49): KEY as iteration yields it: a keyword (not :NULL) as the
+string of its downcased name, the name TEMPLATE-GET finds it by."
+  (if (and (keywordp key) (not (json-protocol:null-p key)))
+      (string-downcase (symbol-name key))
+      key))
+
 (defgeneric template-items (object)
   (:documentation "0.2.3: OBJECT's items for iteration, a sequence (a vector
 or a proper list): what (:for …), TEMPLATE-ITERATE, loop.length and the
 default TEMPLATE-LENGTH see. Default methods: elements of a sequence
 (characters of a string as one-character strings), keys of a hash table or
-TEMPLATE-DICT, nothing for undefined / :null / NIL. Anything else, an
-improper list or a namespace: TEMPLATE-RENDER-ERROR (USE-VALUE another
-iterable, CONTINUE nothing). A backend value acts as a sequence or mapping
-with its own method.")
+TEMPLATE-DICT (0.12.0, #49: a keyword key other than :NULL as the string of
+its downcased name, the key TEMPLATE-GET matches it by), nothing for
+undefined / :null / NIL. Anything else, an improper list or a namespace:
+TEMPLATE-RENDER-ERROR (USE-VALUE another iterable, CONTINUE nothing). A
+backend value acts as a sequence or mapping with its own method.")
   (:method (object)
     (if (json-protocol:null-p object)
         #()
@@ -216,8 +224,8 @@ with its own method.")
          (%render-error (make-condition 'type-error :datum object
                                                     :expected-type 'list)))))
   (:method ((object hash-table))
-    (loop for k being the hash-keys of object collect k))
-  (:method ((object template-dict)) (%dict-keys object)))
+    (loop for k being the hash-keys of object collect (%item-key k)))
+  (:method ((object template-dict)) (mapcar #'%item-key (%dict-keys object))))
 
 (defun %iteration-vector (iterable)
   "ITERABLE's items (TEMPLATE-ITERATE) as a simple vector. A simple vector is

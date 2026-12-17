@@ -119,7 +119,7 @@ undefined value (:shallow and :strict modes, data.lisp).")
 
 (define-condition template-limit-exceeded (template-error)
   ((limit :initarg :limit :reader template-error-limit
-          :documentation ":loop-iterations, :recursion, :include-depth, :output-size, :value-size, :integer-digits or a front end's own key")
+          :documentation ":loop-iterations, :recursion, :include-depth, :output-size, :value-size, :total-value-size (0.12.0), :integer-digits or a front end's own key")
    (value :initarg :value :reader template-error-limit-value
           :documentation "The limit that was crossed."))
   (:documentation "A sandbox limit was crossed.")

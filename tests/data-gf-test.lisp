@@ -126,7 +126,8 @@
 
 (deftest data-gf-defaults
   (ok (equalp (template-items "ab") #("a" "b")))
-  (ok (equal (template-items (template-dict '(:x 1 :y 2))) '(:x :y)))
+  ;; 0.12.0 (#49): keyword keys are iterated as their names
+  (ok (equal (template-items (template-dict '(:x 1 :y 2))) '("x" "y")))
   (ok (equalp (template-items :null) #()))
   (ok (equal (mapcar #'template-length (list "abc" (vector 1 2) '(1 2 3 4) (ctx "a" 1)
                                              (template-dict '(:a 1 :b 2)) nil :null))
