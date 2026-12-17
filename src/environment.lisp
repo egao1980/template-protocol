@@ -24,6 +24,9 @@
 ;;;            :integer-digits (decimal digits of an integer that "*" or
 ;;;            "**" builds, estimated from the operands' bit lengths before
 ;;;            computing it: 10 ** 10 ** 10 stops at once);
+;;;            0.12.0 (#51): :total-value-size (the sum of every
+;;;            :value-size count of one render: CHECK-TEMPLATE-LIMIT adds
+;;;            each, so a front end's own checks count too);
 ;;;            a NIL value means no limit. Other keys are kept for front
 ;;;            ends (CHECK-TEMPLATE-LIMIT, render.lisp). A missing key: no
 ;;;            limit, except with the :untrusted profile, where 0.11.0

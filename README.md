@@ -50,6 +50,10 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 - `find-permitted-template-entry`: find a filter, test, global or method and ask the profile; for names resolved at render time. `(:call-name …)` uses it for a global bound after compiling (template-backend-jinja#28).
 - `*` and `%` call the GFs `template-multiply` and `template-modulo`; `*` repeats a string or list by an integer on either side (#47).
 
+**0.12.0**:
+- `template-items` of a hash table or `template-dict` yields a keyword key (not `:null`) as its downcased name, the string `template-get` finds it by: `{% for k in d %}{{ k == 'name' }}` is true for a key `:name` (#49). Callers that iterated keyword keys now get strings.
+- Limit `:total-value-size`: every `:value-size` count of one render (the core's and a front end's own `check-template-limit` calls) adds to it, so many values each under `:value-size` are bounded too. `:untrusted` default 64 million; CONTINUE lifts it as for the other limits (#51).
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.

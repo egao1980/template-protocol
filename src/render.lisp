@@ -96,13 +96,15 @@ not name the key (template-protocol#21).")
 
 (defvar *untrusted-template-limits*
   (list :loop-iterations 100000 :recursion 64 :output-size 16000000
-        :value-size 16000000 :integer-digits 4300
+        :value-size 16000000 :total-value-size 64000000 :integer-digits 4300
         :include-depth +untrusted-include-depth+)
   "0.11.0 (#46): the limits of an :untrusted environment for every key its
 limits do not name (environment.lisp header; MAKE-RENDER-CONTEXT). The
 values of template-backend-jinja's presets: 100000 loop iterations, macro /
 call depth 64, 16 million characters of output and of one built value,
-4300 integer digits (Python's int_max_str_digits), include depth 64.")
+4300 integer digits (Python's int_max_str_digits), include depth 64.
+0.12.0 (#51): 64 million characters / elements built in one render, all
+values together (:total-value-size).")
 
 (defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
   "A fresh RENDER-CONTEXT over DATA (0.3.0: any value; a mapping's names are
