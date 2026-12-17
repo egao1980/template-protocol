@@ -373,6 +373,8 @@ value, CONTINUE undefined)."
                              (loop for (k v) on keywords by #'cddr collect (cons k v))
                              nil))))
           ((find-template-global name env)
+           ;; Bound after compiling: the profile was not asked (template-backend-jinja#28).
+           (find-permitted-template-entry :global name :environment env)
            (%call-entry env :global name positional keywords))
           (t (%ensure-macro (%undefined-value name))))))
 
@@ -404,25 +406,24 @@ and its body runs once."
                (cache (and (not with-context) (environment-cache-p env)
                            (environment-module-cache env)))
                (key (list template (class-of capture))))
-          (or (and cache (gethash key cache))
+          (or (and cache (values (stack-cache:cache-get cache key)))
               (let ((module (%run-module ctx capture template with-context frame (and cache t))))
-                (when cache
-                  (setf (gethash key cache) module))
-                module))))))
+                (if cache
+                    (%cache-add cache key module)
+                    module)))))))
 
 (defun %render-source (ctx emitter source syntax frame)
   "(:render-source …), both modes: SOURCE compiled with SYNTAX (NIL: the
-environment's) and rendered into EMITTER seeing FRAME."
+environment's) and rendered into EMITTER seeing FRAME. 0.11.0 (#47): kept in
+the render's memo only, never in the environment's cache."
   (let* ((class (class-of emitter))
          (source (if (or (stringp source) (consp source)) source (template-string source)))
          (key (list :source source syntax class))
          (memo (render-context-templates ctx))
          (template (or (gethash key memo)
                        (setf (gethash key memo)
-                             (compile-template source
-                                               :env (render-context-environment ctx)
-                                               :syntax syntax :emitter class
-                                               :name *template-name*)))))
+                             (%compile-template source (render-context-environment ctx) syntax class
+                                                *template-name* nil)))))
     (%run-included ctx emitter template frame nil)))
 
 (defun %block (ctx emitter name own frame)

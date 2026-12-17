@@ -724,6 +724,29 @@ VAR bound to the replacement."
 (defun %head-name (head)
   (string-downcase (symbol-name head)))
 
+(defvar *template-nesting-limit* 256
+  "0.11.0 (#45): the deepest nesting of ops and expression forms the
+validator accepts (VALIDATE-IR, VALIDATE-TEMPLATE, COMPILE-TEMPLATE); one
+level more is a TEMPLATE-SYNTAX-ERROR naming the limit. Recursive code
+(the validator, the code generator, the interpreter, SBCL's compiler)
+walks the IR, so this keeps a hostile source from exhausting the control
+stack. Front ends with recursive parsers count against the same limit.")
+
+(defvar *nesting-depth* 0
+  "The nesting of the op or expression form being validated.")
+
+(defmacro %nested (&body body)
+  "Run BODY one nesting level deeper (%CHECK-NESTING checks it)."
+  `(let ((*nesting-depth* (1+ *nesting-depth*)))
+     ,@body))
+
+(defun %check-nesting ()
+  "Past *TEMPLATE-NESTING-LIMIT*: TEMPLATE-SYNTAX-ERROR (USE-VALUE replaces
+the form at this level)."
+  (when (> *nesting-depth* *template-nesting-limit*)
+    (%syntax "nested deeper than ~D levels (*template-nesting-limit*)"
+             *template-nesting-limit*)))
+
 (defun %v-ops (ops cx)
   (%validating (ops ops)
     (unless (%proper-list-p ops)
@@ -731,18 +754,20 @@ VAR bound to the replacement."
     (mapcar (lambda (op) (%v-op op cx)) ops)))
 
 (defun %v-op (op cx)
-  (%validating (op op)
-    (unless (and (consp op) (%proper-list-p op) (keywordp (car op)))
-      (%syntax "an op must be a list headed by a keyword, got ~S" op))
-    (multiple-value-bind (core pos) (%split-at op)
-      (let ((*template-position* (or pos *template-position*))
-            (head (car core))
-            (args (cdr core)))
-        (unless (member head +ops+)
-          (%refuse 'template-forbidden-error :kind :op :form op
-                                             :profile (vcx-designator cx)))
-        (%ask cx "op" (%head-name head) op :op)
-        (%rebuild head (%v-op-args head args cx) pos)))))
+  (%nested
+   (%validating (op op)
+     (%check-nesting)
+     (unless (and (consp op) (%proper-list-p op) (keywordp (car op)))
+       (%syntax "an op must be a list headed by a keyword, got ~S" op))
+     (multiple-value-bind (core pos) (%split-at op)
+       (let ((*template-position* (or pos *template-position*))
+             (head (car core))
+             (args (cdr core)))
+         (unless (member head +ops+)
+           (%refuse 'template-forbidden-error :kind :op :form op
+                                              :profile (vcx-designator cx)))
+         (%ask cx "op" (%head-name head) op :op)
+         (%rebuild head (%v-op-args head args cx) pos))))))
 
 (defun %v-hide (options with-context what)
   "0.7.0: the :hide option of :include / :import: given at most once, a list
@@ -985,23 +1010,25 @@ caller-params. :caller-params only together with :caller."
           args))
 
 (defun %v-expr (x cx)
-  (%validating (x x)
-    (cond ((or (stringp x) (realp x) (member x '(:true :false :none)))
-           x)
-          ((not (and (consp x) (%proper-list-p x) (keywordp (car x))))
-           (%syntax "not an expression: ~S" x))
-          (t
-           (multiple-value-bind (core pos) (%split-at x)
-             (let ((*template-position* (or pos *template-position*))
-                   (head (car core))
-                   (args (cdr core)))
-               (cond ((eq head :kw)
-                      (%syntax "(:kw …) is allowed only as a call argument: ~S" x))
-                     ((not (member head +expression-forms+))
-                      (%refuse 'template-forbidden-error :kind :op :form x
-                                                         :profile (vcx-designator cx))))
-               (%ask cx "op" (%head-name head) x :op)
-               (%rebuild head (%v-expr-args head args x cx) pos)))))))
+  (%nested
+   (%validating (x x)
+     (%check-nesting)
+     (cond ((or (stringp x) (realp x) (member x '(:true :false :none)))
+            x)
+           ((not (and (consp x) (%proper-list-p x) (keywordp (car x))))
+            (%syntax "not an expression: ~S" x))
+           (t
+            (multiple-value-bind (core pos) (%split-at x)
+              (let ((*template-position* (or pos *template-position*))
+                    (head (car core))
+                    (args (cdr core)))
+                (cond ((eq head :kw)
+                       (%syntax "(:kw …) is allowed only as a call argument: ~S" x))
+                      ((not (member head +expression-forms+))
+                       (%refuse 'template-forbidden-error :kind :op :form x
+                                                          :profile (vcx-designator cx))))
+                (%ask cx "op" (%head-name head) x :op)
+                (%rebuild head (%v-expr-args head args x cx) pos))))))))
 
 (defun %v-entry (cx kind errkind name form)
   "Check that the registry NAME exists, then ask the profile."
@@ -1135,7 +1162,8 @@ caller-params. :caller-params only together with :caller."
       (list* :template new-header (%v-ops body cx)))))
 
 (defun %validate (ir cx)
-  (let ((*template-position* nil))
+  (let ((*template-position* nil)
+        (*nesting-depth* 0))
     (%validating (ir ir)
       (cond ((and (consp ir) (eq (car ir) :template) (%proper-list-p ir))
              (%v-template ir cx))
@@ -1168,6 +1196,7 @@ the source position."
   "Shape and PROFILE check of one expression, names resolved in ENVIRONMENT;
 the expression (maybe replaced)."
   (let* ((*template-position* nil)
+         (*nesting-depth* 0)
          (shaped (%v-expr expression (make-vcx :environment environment))))
     (%v-expr shaped (make-vcx :check t :profile (find-template-profile profile)
                               :designator profile :environment environment))))

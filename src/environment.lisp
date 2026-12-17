@@ -24,12 +24,12 @@
 ;;;            :integer-digits (decimal digits of an integer that "*" or
 ;;;            "**" builds, estimated from the operands' bit lengths before
 ;;;            computing it: 10 ** 10 ** 10 stops at once);
-;;;            a missing key or NIL means no limit. Other keys are kept for
-;;;            front ends (CHECK-TEMPLATE-LIMIT, render.lisp). The core sets
-;;;            one default: 0.6.0, with the :untrusted profile and no
-;;;            :include-depth key, :include-depth 64 (MAKE-RENDER-CONTEXT).
-;;;            The rest come from a front end's untrusted presets
-;;;            (template-backend-jinja 0.2.0). RENDER-TEMPLATE :LIMITS
+;;;            a NIL value means no limit. Other keys are kept for front
+;;;            ends (CHECK-TEMPLATE-LIMIT, render.lisp). A missing key: no
+;;;            limit, except with the :untrusted profile, where 0.11.0
+;;;            (#46) every key of *UNTRUSTED-TEMPLATE-LIMITS* the limits do
+;;;            not name takes its value there (MAKE-RENDER-CONTEXT; 0.6.0
+;;;            did this for :include-depth only). RENDER-TEMPLATE :LIMITS
 ;;;            overrides them for one render.
 ;;; FILTERS, TESTS, GLOBALS, METHODS (0.2.1)
 ;;;            this environment's own registries (registries.lisp: looked
@@ -43,7 +43,13 @@
 ;;;            keyed by loader, name, syntax, profile, emitter class and the
 ;;;            source (EQUAL on IR, STRING= on text); 0.6.0: so are modules
 ;;;            imported without context (ir.lisp, 0.6.0 MODULES). NIL: no
-;;;            cache.
+;;;            cache. 0.11.0: a positive integer is the cache's entry bound
+;;;            (T: +DEFAULT-TEMPLATE-CACHE-SIZE+); the least recently used
+;;;            entry goes first (#47). Both caches are cache-protocol
+;;;            in-memory stores, ENVIRONMENT-CACHE gives the template one
+;;;            (NIL without a cache), and are safe to share between threads
+;;;            (#44). Sources compiled by (:render-source …) are kept in the
+;;;            render's own memo only.
 
 (defclass template-environment ()
   ((loader :initarg :loader :initform nil :reader environment-loader)
@@ -55,12 +61,23 @@
    (tests :initarg :tests :initform nil :reader environment-tests)
    (methods :initarg :methods :initform nil :reader environment-methods)
    (globals :initarg :globals :initform nil :reader environment-globals)
-   (cache :initarg :cache :initform t :reader environment-cache-p)
-   (cache-table :initform (make-hash-table :test 'equal) :reader environment-cache)
-   (module-cache :initform (make-hash-table :test 'equal) :reader environment-module-cache
+   (cache :initarg :cache :initform t :reader environment-cache-option)
+   (cache-table :initform nil :reader environment-cache
+                :documentation "0.11.0: NIL or a cache-protocol LRU store of
+compiled templates (thread-safe, bounded).")
+   (module-cache :initform nil :reader environment-module-cache
                  :documentation "0.6.0: modules imported without context, by
-(TEMPLATE capture-emitter-class); used when CACHE is true.")
+(TEMPLATE capture-emitter-class); used when CACHE is true. 0.11.0: a
+cache-protocol LRU store like CACHE-TABLE.")
    (limits :initarg :limits :initform nil :reader environment-limits)))
+
+(defparameter +default-template-cache-size+ 1024
+  "0.11.0: the entry bound of an environment's compile cache (and of its
+module cache) for :CACHE T.")
+
+(defun environment-cache-p (env)
+  "Does ENV cache compiled templates and modules?"
+  (and (environment-cache env) t))
 
 ;;; The registry slots hold NIL or an EQUAL hash table in the format of the
 ;;; global registries (registries.lisp); the initargs' entry lists are
@@ -74,7 +91,15 @@
     (take 'filters #'register-template-filter)
     (take 'tests #'register-template-test)
     (take 'globals #'register-template-global)
-    (take 'methods #'register-template-method)))
+    (take 'methods #'register-template-method))
+  ;; 0.11.0 (#44, #47): bounded LRU stores, safe to share between threads.
+  (let ((size (environment-cache-option env)))
+    (when size
+      (let ((bound (if (integerp size) size +default-template-cache-size+)))
+        (setf (slot-value env 'cache-table)
+              (stack-cache:make-in-memory-ttl-cache :max-entries bound)
+              (slot-value env 'module-cache)
+              (stack-cache:make-in-memory-ttl-cache :max-entries bound))))))
 
 (defun make-template-environment (&rest args &key loader syntax profile emitter
                                                   undefined filters tests methods
@@ -83,6 +108,7 @@
   (declare (ignore loader syntax profile emitter undefined filters tests methods
                    globals cache limits))
   (check-type (getf args :undefined :lenient) (member :lenient :chainable :strict :shallow))
+  (check-type (getf args :cache t) (or boolean (integer 1)))
   (apply #'make-instance 'template-environment args))
 
 (defvar *template-environment* (make-template-environment)

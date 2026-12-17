@@ -90,6 +90,13 @@
    #:template-module-name
    #:template-add
    #:template-concat
-   #:emitter-attribute-value))
+   #:emitter-attribute-value
+   #:find-permitted-template-entry
+   #:*template-nesting-limit*
+   #:*untrusted-template-limits*
+   #:+default-template-cache-size+
+   #:environment-cache
+   #:template-multiply
+   #:template-modulo))
 
 (in-package #:template-protocol)
