@@ -1,13 +1,15 @@
 (defsystem "template-protocol"
-  :version "0.10.0"
-  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data; 0.4.0: (:var NAME :default EXPR), per-syntax value output through template-value-string; 0.5.0: macros as values, imports, dynamic :extends; 0.6.0: unscoped blocks, :block-ref, include :with-context / :inherit-blocks, module cache; 0.7.0: include / import :hide, :call-name, super() without parent as an undefined error; 0.8.0: :hide-scope :inner, template-add / template-concat operator hooks, emitter-attribute-value; 0.9.0: :hide-scope :loop, Jinja-style operand type errors; 0.10.0: entry option :rest-keywords, arbitrary keyword arguments as one string-keyed table)"
+  :version "0.11.0"
+  :description "Templates for cl-stack: a structural sexp IR, a validator with policy-protocol trust profiles, one code generator, emitters (T0; 0.2.0 IR: scoped :set, namespaces, captures, macro calls as expressions, recursive loops; 0.2.3: generic data access; 0.2.4: value-size and integer-digits limits, per-render limits; 0.3.0: loaders, :include by name at render time with block overrides, :indent, :render-source, :extends, any render data; 0.4.0: (:var NAME :default EXPR), per-syntax value output through template-value-string; 0.5.0: macros as values, imports, dynamic :extends; 0.6.0: unscoped blocks, :block-ref, include :with-context / :inherit-blocks, module cache; 0.7.0: include / import :hide, :call-name, super() without parent as an undefined error; 0.8.0: :hide-scope :inner, template-add / template-concat operator hooks, emitter-attribute-value; 0.9.0: :hide-scope :loop, Jinja-style operand type errors; 0.10.0: entry option :rest-keywords, arbitrary keyword arguments as one string-keyed table; 0.11.0: thread-safe bounded caches, nesting limit, core untrusted limits, find-permitted-template-entry, template-multiply / template-modulo)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; json-protocol: the context data model (null / true / false).
   ;; policy-protocol: policy trust profiles. The built-in profiles need no
   ;; logic engine; template-protocol/policy adds a default one.
   :depends-on ((:version "json-protocol" "0.2.1")
-               (:version "policy-protocol" "0.1.0"))
+               (:version "policy-protocol" "0.1.0")
+               ;; 0.11.0: bounded, thread-safe compile and module caches (#44, #47).
+               (:version "cache-protocol" "0.3.1"))
   :pathname "src"
   :serial t
   :components ((:file "package")
@@ -36,7 +38,8 @@
 (defsystem "template-protocol/tests"
   :description "Sealed T0 contract (IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox), the 0.2.0 IR contract, and 0.3.0 loaders, includes, blocks, :indent, :render-source"
   :depends-on ("template-protocol" "template-protocol/policy"
-               (:version "rove" "0.11.1"))
+               (:version "rove" "0.11.1")
+               (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -82,7 +85,9 @@
                ;; 0.8.0: operator and attribute-value hooks (#36, #37)
                (:file "hooks-test")
                ;; 0.10.0: :rest-keywords entry option (#41)
-               (:file "rest-keywords-test"))
+               (:file "rest-keywords-test")
+               ;; 0.11.0: review fixes (#44-#47, template-backend-jinja#28)
+               (:file "review-fixes-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

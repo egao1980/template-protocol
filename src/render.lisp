@@ -94,17 +94,30 @@ undefined mode, limit counters. One per render."))
   "0.6.0: the :include-depth of an :untrusted environment whose limits do
 not name the key (template-protocol#21).")
 
+(defvar *untrusted-template-limits*
+  (list :loop-iterations 100000 :recursion 64 :output-size 16000000
+        :value-size 16000000 :integer-digits 4300
+        :include-depth +untrusted-include-depth+)
+  "0.11.0 (#46): the limits of an :untrusted environment for every key its
+limits do not name (environment.lisp header; MAKE-RENDER-CONTEXT). The
+values of template-backend-jinja's presets: 100000 loop iterations, macro /
+call depth 64, 16 million characters of output and of one built value,
+4300 integer digits (Python's int_max_str_digits), include depth 64.")
+
 (defun make-render-context (data &key (env *template-environment*) (limits nil limits-p))
   "A fresh RENDER-CONTEXT over DATA (0.3.0: any value; a mapping's names are
 variables) for ENV. 0.2.4: LIMITS, a plist, replaces ENV's limits key by key
-(a NIL value: no limit). 0.6.0: with the :untrusted profile and no
-:include-depth key in either, :include-depth is +UNTRUSTED-INCLUDE-DEPTH+."
+(a NIL value: no limit). With the :untrusted profile every key of
+*UNTRUSTED-TEMPLATE-LIMITS* named in neither takes its value there (0.6.0:
+:include-depth only; 0.11.0: all, #46)."
   (let ((limits (if limits-p
                     (%merge-limits (environment-limits env) limits)
                     (environment-limits env))))
-    (when (and (eq (environment-profile env) :untrusted)
-               (not (nth-value 2 (get-properties limits '(:include-depth)))))
-      (setf limits (list* :include-depth +untrusted-include-depth+ limits)))
+    (when (eq (environment-profile env) :untrusted)
+      (setf limits (append limits
+                           (loop for (key value) on *untrusted-template-limits* by #'cddr
+                                 unless (nth-value 2 (get-properties limits (list key)))
+                                   append (list key value)))))
     (make-instance 'render-context :data data :environment env
                                    :undefined (environment-undefined env)
                                    :limits limits)))
@@ -156,16 +169,23 @@ as is for a :template form, the :lisp front end for a list of ops."
     (:compile (compile nil (generate-code ir class)))
     (:interpret (%interpreter ir))))
 
-(defun compile-template (source &key (env *template-environment*) syntax emitter name)
-  "Compile SOURCE to a TEMPLATE (file header)."
+(defun %cache-add (cache key value)
+  "Store VALUE under KEY in CACHE (a cache-protocol store) unless another
+thread stored one first; the value stored."
+  (handler-case (progn (stack-cache:cache-cas cache key nil value) value)
+    (stack-cache:cache-cas-mismatch (c)
+      (or (stack-cache:cache-cas-mismatch-actual c) value))))
+
+(defun %compile-template (source env syntax emitter name use-cache)
+  "COMPILE-TEMPLATE; USE-CACHE NIL skips ENV's cache (0.11.0: :render-source)."
   (let* ((*template-name* name)
          (*template-position* nil)
          (mode (%resolve-mode))
          (requested (%emitter-class (or emitter (environment-emitter env))))
-         (cache (and (environment-cache-p env) (environment-cache env)))
+         (cache (and use-cache (environment-cache env)))
          (key (list (environment-loader env) name syntax (environment-profile env)
                     requested mode source)))
-    (or (and cache (gethash key cache))
+    (or (and cache (values (stack-cache:cache-get cache key)))
         (let* ((ir (validate-template (%source-ir source syntax env name)
                                       :profile (environment-profile env)
                                       :environment env))
@@ -174,9 +194,14 @@ as is for a :template form, the :lisp front end for a list of ops."
                                         :name name :ir ir :emitter-class class
                                         :function (%function-for ir class mode)
                                         :environment env)))
-          (when (and cache (eq class requested))
-            (setf (gethash key cache) template))
-          template))))
+          ;; Compiled outside any lock; the first one stored wins (#44).
+          (if (and cache (eq class requested))
+              (%cache-add cache key template)
+              template)))))
+
+(defun compile-template (source &key (env *template-environment*) syntax emitter name)
+  "Compile SOURCE to a TEMPLATE (file header)."
+  (%compile-template source env syntax emitter name t))
 
 (defun %find-named-template (name env)
   (or (find-template name)

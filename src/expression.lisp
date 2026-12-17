@@ -167,13 +167,25 @@ class name, downcased (never its printed form)."
 
 (defun %op-sub (a b) (%numbers a b "-") (- a b))
 
+(defun %repeat (sequence count)
+  "Python SEQUENCE * COUNT: a string or a vector repeated (none for COUNT
+below 1), :value-size checked first."
+  (let ((n (max count 0)))
+    (check-template-limit :value-size (* (length sequence) n))
+    (if (stringp sequence)
+        (with-output-to-string (s) (loop repeat n do (write-string sequence s)))
+        (let ((out (make-array (* (length sequence) n)))
+              (len (length sequence)))
+          (dotimes (i n out)
+            (replace out sequence :start1 (* i len)))))))
+
 (defun %op-mul (a b)
   (cond ((and (numberp a) (numberp b))
          (when (and (integerp a) (integerp b)) (%check-product-digits a b))
          (* a b))
-        ((and (stringp a) (integerp b))
-         (check-template-limit :value-size (* (length a) (max b 0)))
-         (with-output-to-string (s) (loop repeat b do (write-string a s))))
+        ;; 0.11.0: a string or vector repeated, the count on either side
+        ((and (vectorp a) (integerp b)) (%repeat a b))
+        ((and (integerp a) (vectorp b)) (%repeat b a))
         (t (%numbers a b "*"))))
 
 (defun %op-div (a b)
@@ -210,6 +222,21 @@ on its class (either argument).")
 TEMPLATE-STRING of both, joined (limit :value-size). A backend value
 defines its own ~ with methods on its class (either argument).")
   (:method (a b) (%op-concat a b)))
+
+(defgeneric template-multiply (a b)
+  (:documentation "0.11.0: \"*\" (both modes). Default method: * on two
+numbers (limit :integer-digits), a string or sequence repeated by an
+integer on either side (limit :value-size), else TEMPLATE-RENDER-ERROR. A
+backend value defines its own * with methods on its class (either
+argument).")
+  (:method (a b) (%op-mul a b)))
+
+(defgeneric template-modulo (a b)
+  (:documentation "0.11.0: \"%\" (both modes). Default method: Python's
+floor modulo on two numbers, else TEMPLATE-RENDER-ERROR. A backend value
+defines its own % (Python's printf-style string formatting, say) with
+methods on its class (either argument).")
+  (:method (a b) (%op-mod a b)))
 
 (defgeneric template-equal (a b)
   (:documentation "0.2.3: \"==\" (and \"!=\", \"in\" on sequences): true when A
@@ -294,12 +321,14 @@ sequence defines its own method (see also TEMPLATE-ITEMS).")
   (- x))
 
 (defparameter +operator-functions+
-  '(("+" . template-add) ("-" . %op-sub) ("*" . %op-mul) ("/" . %op-div)
-    ("//" . %op-floordiv) ("%" . %op-mod) ("**" . %op-pow) ("~" . template-concat)
+  '(("+" . template-add) ("-" . %op-sub) ("*" . template-multiply) ("/" . %op-div)
+    ("//" . %op-floordiv) ("%" . template-modulo) ("**" . %op-pow) ("~" . template-concat)
     ("==" . %op-eq) ("!=" . %op-ne) ("<" . %op-lt) ("<=" . %op-le)
     (">" . %op-gt) (">=" . %op-ge) ("in" . %op-in))
   "Operator string → the runtime function both modes call. 0.8.0: + and ~
-call the generic functions TEMPLATE-ADD and TEMPLATE-CONCAT.")
+call the generic functions TEMPLATE-ADD and TEMPLATE-CONCAT; 0.11.0: * and %
+TEMPLATE-MULTIPLY and TEMPLATE-MODULO; == and != go through TEMPLATE-EQUAL
+(0.2.3) unless both operands are reals.")
 
 (defun %operator-function (operator)
   (or (cdr (assoc operator +operator-functions+ :test #'string=))
@@ -366,6 +395,31 @@ wins), then the listed pairs as keywords, the later of a duplicate first."
                      (setf listed (list* name value listed))
                      (setf (gethash name table) value)))
         (list* :rest-keywords table (%keyword-arguments listed)))))
+
+(defun find-permitted-template-entry (kind name &key (environment (current-template-environment))
+                                                  object)
+  "0.11.0 (template-backend-jinja#28): the registry entry NAME of KIND
+(:filter :test :global, or :method of OBJECT) in ENVIRONMENT's registries
+then the global ones, as FIND-TEMPLATE-* return it: (values FUNCTION SAFE
+REST-KEYWORDS); NIL when there is none. An entry ENVIRONMENT's profile
+does not permit (TEMPLATE-PROFILE-PERMITS-P with its :safe flag):
+TEMPLATE-FORBIDDEN-ERROR, kind KIND, form (KIND NAME). For names resolved
+at render time (map('name'), a global bound after compiling): the
+validator only sees names written in the template."
+  (multiple-value-bind (fn safe rest-keywords)
+      (ecase kind
+        (:filter (find-template-filter name environment))
+        (:test (find-template-test name environment))
+        (:global (find-template-global name environment))
+        (:method (find-template-method object name environment)))
+    (cond ((null fn) nil)
+          ((template-profile-permits-p (environment-profile environment)
+                                       (string-downcase (symbol-name kind)) name
+                                       :safe safe)
+           (values fn safe rest-keywords))
+          (t (%signal 'template-forbidden-error
+                      :kind kind :form (list kind name)
+                      :profile (environment-profile environment))))))
 
 (defun %call-entry (env kind name args keyword-args)
   "Call the registry entry NAME of KIND (:filter :test :global :method),

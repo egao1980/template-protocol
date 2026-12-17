@@ -43,6 +43,13 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 
 **0.9.0**: `:hide-scope :loop` on an `:include` / `:import` with `:hide` hides only the bindings a `:for` makes (its targets and `loop`); a `:let` or `:set` of the name around the loop still reaches the included template, as Jinja passes `{% with loop = 'W' %}{% for %}{% import … with context %}` (#39). Arithmetic on the wrong types (`+ - * / // % **`, unary `-`) is a `template-render-error` reading as Jinja's, `unsupported operand type(s) for +: 'str' and 'int'`, by type name, never a printed object (#40). Rules: the "0.9.0 ADDITIONS" section of `src/ir.lisp`.
 
+**0.11.0**: fixes from the 2026-12-17 review.
+- Compile and module caches are cache-protocol LRU stores: safe to share between threads (#44), bounded (`:cache` takes an entry count; `t` is `+default-template-cache-size+`, 1024). `(:render-source …)` results stay in the render's memo (#47). `environment-cache` gives the store.
+- IR nested deeper than `*template-nesting-limit*` (256) is a `template-syntax-error`, not a control stack overflow (#45).
+- `:untrusted` environments get every limit in `*untrusted-template-limits*` their limits do not name (loops 100000, recursion 64, output and value size 16M, integer digits 4300, include depth 64). An explicit `nil` is still no limit (#46).
+- `find-permitted-template-entry`: find a filter, test, global or method and ask the profile; for names resolved at render time. `(:call-name …)` uses it for a global bound after compiling (template-backend-jinja#28).
+- `*` and `%` call the GFs `template-multiply` and `template-modulo`; `*` repeats a string or list by an integer on either side (#47).
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.
