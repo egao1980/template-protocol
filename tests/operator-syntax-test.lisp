@@ -105,9 +105,9 @@
       ,(py-template '(:value (:filter "t-syntax-name" 0)) '(:text "|")
                     '(:value (:filter "t-plus" :true 1)))
       "t-py-syntax|2")
-     ("no syntax: none"
+     ("a list of ops is Lisp syntax IR"
       ((:value (:filter "t-syntax-name" 0)))
-      "none"))
+      "lisp-syntax"))
    :loader (loader "p" '((:value (:op "==" 1 :true)))
                    "m" '(:template (:syntax :t-py :macros (("plus" () (:value (:op "+" :true 1)))))))))
 

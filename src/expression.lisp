@@ -215,7 +215,7 @@ below 1), :value-size checked first."
 ;;; Every operator of the expression language calls a generic function whose
 ;;; first argument is SYNTAX: the syntax object of the template being
 ;;; rendered (CURRENT-TEMPLATE-SYNTAX: the header :syntax through
-;;; FIND-SYNTAX, NIL for IR without one; a macro keeps the syntax of the
+;;; FIND-SYNTAX, NIL outside a render; a macro keeps the syntax of the
 ;;; template that defined it; EVALUATE-EXPRESSION takes :SYNTAX). Both modes
 ;;; pass the same object.
 ;;;
@@ -317,12 +317,12 @@ is a number or string, EQUALP otherwise.")
           ((or (numberp a) (numberp b) (stringp a) (stringp b)) nil)
           (t (equalp a b)))))
 
-(defun %op-eq (a b)
+(defun %op-eq (syntax a b)
   (if (and (realp a) (realp b))         ; fast path: no backend class is a real
       (= a b)
-      (and (template-equal a b) t)))
+      (and (template-equal syntax a b) t)))
 
-(defun %op-ne (a b) (not (%op-eq a b)))
+(defun %op-ne (syntax a b) (not (%op-eq syntax a b)))
 
 (defgeneric template-compare (syntax a b)
   (:documentation "0.2.3: the order of A and B for \"<\" \"<=\" \">\" \">=\": a
@@ -338,16 +338,16 @@ a template).")
            (cond ((string< a b) -1) ((string> a b) 1) (t 0)))
           (t (%wrong-type (if (or (realp a) (stringp a)) b a) '(or real string))))))
 
-(defun %compare (a b numeric test)
+(defun %compare (syntax a b numeric test)
   (if (and (realp a) (realp b))         ; fast path: no backend class is a real
       (and (funcall numeric a b) t)
-      (let ((order (template-compare a b)))
+      (let ((order (template-compare syntax a b)))
         (and order (funcall test order 0) t))))
 
-(defun %op-lt (a b) (%compare a b #'< #'<))
-(defun %op-le (a b) (%compare a b #'<= #'<=))
-(defun %op-gt (a b) (%compare a b #'> #'>))
-(defun %op-ge (a b) (%compare a b #'>= #'>=))
+(defun %op-lt (syntax a b) (%compare syntax a b #'< #'<))
+(defun %op-le (syntax a b) (%compare syntax a b #'<= #'<=))
+(defun %op-gt (syntax a b) (%compare syntax a b #'> #'>))
+(defun %op-ge (syntax a b) (%compare syntax a b #'>= #'>=))
 
 (defgeneric template-contains-p (syntax container item)
   (:documentation "0.2.3: \"in\": is ITEM in CONTAINER? 0.13.0: SYNTAX first.
@@ -386,8 +386,8 @@ TEMPLATE-ITEMS).")
     (declare (ignore syntax item))
     (%wrong-type container 'sequence)))
 
-(defun %op-in (item container)
-  (and (template-contains-p container item) t))
+(defun %op-in (syntax item container)
+  (and (template-contains-p syntax container item) t))
 
 (defun %op-neg (x)
   (unless (numberp x)
@@ -396,14 +396,16 @@ TEMPLATE-ITEMS).")
   (- x))
 
 (defparameter +operator-functions+
-  '(("+" . template-add) ("-" . %op-sub) ("*" . template-multiply) ("/" . %op-div)
-    ("//" . %op-floordiv) ("%" . template-modulo) ("**" . %op-pow) ("~" . template-concat)
+  '(("+" . template-add) ("-" . template-subtract) ("*" . template-multiply)
+    ("/" . template-divide) ("//" . template-floor-divide) ("%" . template-modulo)
+    ("**" . template-power) ("~" . template-concat)
     ("==" . %op-eq) ("!=" . %op-ne) ("<" . %op-lt) ("<=" . %op-le)
     (">" . %op-gt) (">=" . %op-ge) ("in" . %op-in))
-  "Operator string → the runtime function both modes call. 0.8.0: + and ~
-call the generic functions TEMPLATE-ADD and TEMPLATE-CONCAT; 0.11.0: * and %
-TEMPLATE-MULTIPLY and TEMPLATE-MODULO; == and != go through TEMPLATE-EQUAL
-(0.2.3) unless both operands are reals.")
+  "Operator string → the runtime function both modes call, with the syntax
+(CURRENT-TEMPLATE-SYNTAX) and the two operands. 0.13.0: every arithmetic
+operator is its generic function; == and != go through TEMPLATE-EQUAL, the
+comparisons through TEMPLATE-COMPARE, in through TEMPLATE-CONTAINS-P, unless
+both operands are reals.")
 
 (defun %operator-function (operator)
   (or (cdr (assoc operator +operator-functions+ :test #'string=))
@@ -575,8 +577,9 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
         (:get (%get ctx (ev (first a)) (ev (second a))))
         (:slice (%guarded-call #'%slice (ev (first a)) (ev (second a))
                                (ev (third a)) (ev (fourth a))))
-        (:op (%guarded-call (%operator-function (first a)) (ev (second a)) (ev (third a))))
-        (:neg (%guarded-call #'%op-neg (ev (first a))))
+        (:op (%guarded-call (%operator-function (first a)) *template-value-syntax*
+                            (ev (second a)) (ev (third a))))
+        (:neg (%guarded-call #'template-negate *template-value-syntax* (ev (first a))))
         (:not (not (template-truthy-p (ev (first a)))))
         (:and (let ((v t))
                 (dolist (e a v)
@@ -623,16 +626,21 @@ TEMPLATE-VARIABLE reads CTX's frames and data."
                           (%eval-call-args (second a) ctx emitter)
                         (%call-name ctx emitter (first a) value found positional keywords))))))))
 
-(defun evaluate-expression (expression context &key (env *template-environment*))
+(defun evaluate-expression (expression context &key (env *template-environment*)
+                                                 (syntax *template-value-syntax*))
   "The value of EXPRESSION (validated with ENV's profile) for CONTEXT (a
 mapping, NIL, or a RENDER-CONTEXT), in ENV's undefined mode. This is the
 interpreter's expression evaluator; generated code computes the same values.
-Captures write to the capture emitter of a fresh TEXT-EMITTER."
+Captures write to the capture emitter of a fresh TEXT-EMITTER. 0.13.0:
+SYNTAX (a syntax object, or a keyword FIND-SYNTAX knows) is the syntax the
+operators get (CURRENT-TEMPLATE-SYNTAX); default the current one, NIL
+outside a render."
   (let ((x (%expression-validate expression (environment-profile env) env))
         (ctx (if (typep context 'render-context)
                  context
                  (make-render-context context :env env))))
     (let ((*render-environment* (render-context-environment ctx))
           (*render-context* ctx)
-          (*entry-exit* nil))
+          (*entry-exit* nil)
+          (*template-value-syntax* (if (keywordp syntax) (find-syntax syntax) syntax)))
       (%eval-expr x ctx nil))))

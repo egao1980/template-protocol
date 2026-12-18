@@ -467,9 +467,9 @@ each template's render, so an :include or :render-source has its own.")
 (defun current-template-syntax ()
   "0.13.0 (#50): the syntax object of the template being rendered (its
 header :syntax through FIND-SYNTAX), the first argument of every operator
-generic (TEMPLATE-ADD …). NIL outside a render and for IR without a header
-:syntax. In a macro: the syntax of the template that defined it. For
-filters, tests and globals that apply an operator with the template's rules."
+generic (TEMPLATE-ADD …). NIL outside a render. In a macro: the syntax of
+the template that defined it. For filters, tests and globals that apply an
+operator with the template's rules."
   *template-value-syntax*)
 
 (defgeneric template-value-string (syntax value)
