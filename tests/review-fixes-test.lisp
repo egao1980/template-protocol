@@ -167,8 +167,12 @@ time. (values errors templates-of-the-shared-source)."
 
 (defclass tally () ((n :initarg :n :reader tally-n)))
 
-(defmethod template-multiply ((a tally) b) (format nil "tally*~A" b))
-(defmethod template-modulo ((a tally) b) (format nil "tally%~A" b))
+(defmethod template-multiply (syntax (a tally) b)
+  (declare (ignore syntax))
+  (format nil "tally*~A" b))
+(defmethod template-modulo (syntax (a tally) b)
+  (declare (ignore syntax))
+  (format nil "tally%~A" b))
 
 (deftest multiply-and-modulo-are-generic
   (dolist (mode +modes+)

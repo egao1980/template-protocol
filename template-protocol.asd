@@ -89,7 +89,9 @@
                ;; 0.11.0: review fixes (#44-#47, template-backend-jinja#28)
                (:file "review-fixes-test")
                ;; 0.12.0: #49 keys as names, #51 :total-value-size
-               (:file "keys-budget-test"))
+               (:file "keys-budget-test")
+               ;; 0.13.0: operators dispatch on the syntax (#50)
+               (:file "operator-syntax-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

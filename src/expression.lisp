@@ -210,40 +210,108 @@ below 1), :value-size checked first."
     (check-template-limit :value-size (+ (length a) (length b)))
     (concatenate 'string a b)))
 
-(defgeneric template-add (a b)
-  (:documentation "0.8.0: \"+\" (both modes). Default method: + on two
-numbers, concatenation of two strings or two sequences (limit :value-size),
-else TEMPLATE-RENDER-ERROR. A backend value defines its own + with methods
-on its class (either argument).")
-  (:method (a b) (%op-add a b)))
+;;; ---- 0.13.0 (#50): operators dispatch on the syntax ----
+;;;
+;;; Every operator of the expression language calls a generic function whose
+;;; first argument is SYNTAX: the syntax object of the template being
+;;; rendered (CURRENT-TEMPLATE-SYNTAX: the header :syntax through
+;;; FIND-SYNTAX, NIL for IR without one; a macro keeps the syntax of the
+;;; template that defined it; EVALUATE-EXPRESSION takes :SYNTAX). Both modes
+;;; pass the same object.
+;;;
+;;;   + TEMPLATE-ADD        - TEMPLATE-SUBTRACT    * TEMPLATE-MULTIPLY
+;;;   / TEMPLATE-DIVIDE     // TEMPLATE-FLOOR-DIVIDE  % TEMPLATE-MODULO
+;;;   ** TEMPLATE-POWER     ~ TEMPLATE-CONCAT      unary - TEMPLATE-NEGATE
+;;;   == != TEMPLATE-EQUAL  < <= > >= TEMPLATE-COMPARE  in TEMPLATE-CONTAINS-P
+;;;
+;;; A front end specialises SYNTAX on its own class to own the value rules
+;;; of its language on plain Lisp data (T, NIL, numbers, strings, vectors,
+;;; hash tables), which every syntax shares: Jinja's bools as ints, say. A
+;;; backend value type specialises an operand and leaves SYNTAX unspecialised.
+;;; The default methods (SYNTAX unspecialised) are the rules of 0.12.0 for
+;;; every syntax. A method may assume: operands are evaluated values (never
+;;; IR), in source order (left, right); == and the comparisons do not call
+;;; the generic function when both operands are reals (numeric order, every
+;;; syntax); an error it signals becomes a TEMPLATE-RENDER-ERROR in a
+;;; template. A method that calls another operator passes SYNTAX on.
 
-(defgeneric template-concat (a b)
-  (:documentation "0.8.0: \"~\" (both modes). Default method: the
-TEMPLATE-STRING of both, joined (limit :value-size). A backend value
-defines its own ~ with methods on its class (either argument).")
-  (:method (a b) (%op-concat a b)))
+(defgeneric template-add (syntax a b)
+  (:documentation "0.8.0: \"+\" (both modes); 0.13.0: SYNTAX first (see
+\"operators dispatch on the syntax\"). Default method: + on two numbers,
+concatenation of two strings or two sequences (limit :value-size), else
+TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-add a b)))
 
-(defgeneric template-multiply (a b)
-  (:documentation "0.11.0: \"*\" (both modes). Default method: * on two
-numbers (limit :integer-digits), a string or sequence repeated by an
-integer on either side (limit :value-size), else TEMPLATE-RENDER-ERROR. A
-backend value defines its own * with methods on its class (either
-argument).")
-  (:method (a b) (%op-mul a b)))
+(defgeneric template-subtract (syntax a b)
+  (:documentation "0.13.0: \"-\" (both modes). Default method: - on two
+numbers, else TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-sub a b)))
 
-(defgeneric template-modulo (a b)
-  (:documentation "0.11.0: \"%\" (both modes). Default method: Python's
-floor modulo on two numbers, else TEMPLATE-RENDER-ERROR. A backend value
-defines its own % (Python's printf-style string formatting, say) with
-methods on its class (either argument).")
-  (:method (a b) (%op-mod a b)))
+(defgeneric template-divide (syntax a b)
+  (:documentation "0.13.0: \"/\" (both modes). Default method: true division
+of two numbers (a float), else TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-div a b)))
 
-(defgeneric template-equal (a b)
+(defgeneric template-floor-divide (syntax a b)
+  (:documentation "0.13.0: \"//\" (both modes). Default method: floor
+division of two numbers (an integer for two integers, else a float), else
+TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-floordiv a b)))
+
+(defgeneric template-power (syntax a b)
+  (:documentation "0.13.0: \"**\" (both modes). Default method: EXPT of two
+numbers (limit :integer-digits), else TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-pow a b)))
+
+(defgeneric template-negate (syntax x)
+  (:documentation "0.13.0: unary \"-\" (both modes). Default method: - of a
+number, else TEMPLATE-RENDER-ERROR.")
+  (:method (syntax x)
+    (declare (ignore syntax))
+    (%op-neg x)))
+
+(defgeneric template-concat (syntax a b)
+  (:documentation "0.8.0: \"~\" (both modes); 0.13.0: SYNTAX first. Default
+method: the TEMPLATE-STRING of both, joined (limit :value-size).")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-concat a b)))
+
+(defgeneric template-multiply (syntax a b)
+  (:documentation "0.11.0: \"*\" (both modes); 0.13.0: SYNTAX first. Default
+method: * on two numbers (limit :integer-digits), a string or sequence
+repeated by an integer on either side (limit :value-size), else
+TEMPLATE-RENDER-ERROR.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-mul a b)))
+
+(defgeneric template-modulo (syntax a b)
+  (:documentation "0.11.0: \"%\" (both modes); 0.13.0: SYNTAX first. Default
+method: Python's floor modulo on two numbers, else TEMPLATE-RENDER-ERROR. A
+front end owns string formatting (Python's str % x) with a method on its
+syntax class.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
+    (%op-mod a b)))
+
+(defgeneric template-equal (syntax a b)
   (:documentation "0.2.3: \"==\" (and \"!=\", \"in\" on sequences): true when A
-equals B. Default method: = on two numbers, STRING= on two strings, false
-when only one side is a number or string, EQUALP otherwise. A backend value
-defines its own equality with methods on its class (either argument).")
-  (:method (a b)
+equals B; 0.13.0: SYNTAX first. Not called when both are reals (=). Default
+method: = on two numbers, STRING= on two strings, false when only one side
+is a number or string, EQUALP otherwise.")
+  (:method (syntax a b)
+    (declare (ignore syntax))
     (cond ((and (numberp a) (numberp b)) (= a b))
           ((and (stringp a) (stringp b)) (string= a b))
           ((or (numberp a) (numberp b) (stringp a) (stringp b)) nil)
@@ -256,13 +324,15 @@ defines its own equality with methods on its class (either argument).")
 
 (defun %op-ne (a b) (not (%op-eq a b)))
 
-(defgeneric template-compare (a b)
+(defgeneric template-compare (syntax a b)
   (:documentation "0.2.3: the order of A and B for \"<\" \"<=\" \">\" \">=\": a
 negative integer (A first), 0 (equal) or a positive integer (B first); NIL
-when they are unordered (every comparison is then false). Default method:
-reals numerically, strings by CHAR<; anything else is a type error (a
-TEMPLATE-RENDER-ERROR in a template).")
-  (:method (a b)
+when they are unordered (every comparison is then false); 0.13.0: SYNTAX
+first. Not called when both are reals. Default method: reals numerically,
+strings by CHAR<; anything else is a type error (a TEMPLATE-RENDER-ERROR in
+a template).")
+  (:method (syntax a b)
+    (declare (ignore syntax))
     (cond ((and (realp a) (realp b)) (cond ((< a b) -1) ((> a b) 1) (t 0)))
           ((and (stringp a) (stringp b))
            (cond ((string< a b) -1) ((string> a b) 1) (t 0)))
@@ -279,36 +349,41 @@ TEMPLATE-RENDER-ERROR in a template).")
 (defun %op-gt (a b) (%compare a b #'> #'>))
 (defun %op-ge (a b) (%compare a b #'>= #'>=))
 
-(defgeneric template-contains-p (container item)
-  (:documentation "0.2.3: \"in\": is ITEM in CONTAINER? Default methods: a
-substring of a string (ITEM must be a string), an element of a vector or
-proper list (by TEMPLATE-EQUAL), a key of a mapping (TEMPLATE-GET finds
-it); undefined contains nothing; a number, character or symbol is a type
-error. Other objects: TEMPLATE-GET finds ITEM (a mapping). A backend
-sequence defines its own method (see also TEMPLATE-ITEMS).")
-  (:method (container item)
+(defgeneric template-contains-p (syntax container item)
+  (:documentation "0.2.3: \"in\": is ITEM in CONTAINER? 0.13.0: SYNTAX first.
+Default methods: a substring of a string (ITEM must be a string), an element
+of a vector or proper list (by \"==\": TEMPLATE-EQUAL with SYNTAX), a key of a
+mapping (TEMPLATE-GET finds it); undefined contains nothing; a number,
+character or symbol is a type error. Other objects: TEMPLATE-GET finds ITEM
+(a mapping). A backend sequence defines its own method (see also
+TEMPLATE-ITEMS).")
+  (:method (syntax container item)
+    (declare (ignore syntax))
     (and (nth-value 1 (template-get container item)) t))
-  (:method ((container string) item)
+  (:method (syntax (container string) item)
+    (declare (ignore syntax))
     (unless (stringp item) (%wrong-type item 'string))
     (and (search item container) t))
-  (:method ((container vector) item)
-    (and (find item container :test #'%op-eq) t))
-  (:method ((container list) item)
-    (and (%proper-list-p container) (find item container :test #'%op-eq) t))
-  (:method ((container null) item)
-    (declare (ignore item))
+  (:method (syntax (container vector) item)
+    (and (find item container :test (lambda (x y) (%op-eq syntax x y))) t))
+  (:method (syntax (container list) item)
+    (and (%proper-list-p container)
+         (find item container :test (lambda (x y) (%op-eq syntax x y)))
+         t))
+  (:method (syntax (container null) item)
+    (declare (ignore syntax item))
     nil)
-  (:method ((container template-undefined) item)
-    (declare (ignore item))
+  (:method (syntax (container template-undefined) item)
+    (declare (ignore syntax item))
     nil)
-  (:method ((container number) item)
-    (declare (ignore item))
+  (:method (syntax (container number) item)
+    (declare (ignore syntax item))
     (%wrong-type container 'sequence))
-  (:method ((container character) item)
-    (declare (ignore item))
+  (:method (syntax (container character) item)
+    (declare (ignore syntax item))
     (%wrong-type container 'sequence))
-  (:method ((container symbol) item)
-    (declare (ignore item))
+  (:method (syntax (container symbol) item)
+    (declare (ignore syntax item))
     (%wrong-type container 'sequence)))
 
 (defun %op-in (item container)

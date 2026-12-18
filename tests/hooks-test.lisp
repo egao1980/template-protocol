@@ -17,24 +17,27 @@
     (loop for c across (template-string s)
           do (if (char= c #\<) (write-string "&lt;" out) (write-char c out)))))
 
-(defmethod template-add ((a t-markup) b)
+(defmethod template-add (syntax (a t-markup) b)
+  (declare (ignore syntax))
   (t-markup (concatenate 'string (t-markup-string a) (%t-escape b))))
 
-(defmethod template-add (a (b t-markup))
+(defmethod template-add (syntax a (b t-markup))
+  (declare (ignore syntax))
   (t-markup (concatenate 'string (%t-escape a) (t-markup-string b))))
 
-(defmethod template-concat ((a t-markup) b)
+(defmethod template-concat (syntax (a t-markup) b)
+  (declare (ignore syntax))
   (t-markup (concatenate 'string (t-markup-string a) "~" (%t-escape b))))
 
 (define-template-filter ("t-markup-str" :safe t) (m)
   (if (typep m 't-markup) (format nil "M[~A]" (t-markup-string m)) (template-string m)))
 
 (deftest operator-hooks-defaults
-  (ok (equal (template-add 1 2) 3))
-  (ok (equal (template-add "a" "b") "ab"))
-  (ok (equalp (template-add (vector 1) (vector 2)) #(1 2)))
-  (ok (equal (template-concat 1 "a") "1a"))
-  (ok (signals (template-add 1 "a") 'error)
+  (ok (equal (template-add nil 1 2) 3))
+  (ok (equal (template-add nil "a" "b") "ab"))
+  (ok (equalp (template-add nil (vector 1) (vector 2)) #(1 2)))
+  (ok (equal (template-concat nil 1 "a") "1a"))
+  (ok (signals (template-add nil 1 "a") 'error)
       "default + on a number and a string: an error"))
 
 (deftest operator-hooks-dispatch
