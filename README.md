@@ -54,6 +54,12 @@ Status: **0.1.0 published (T0). 0.2.0 IR contract** (team-solve): scoped `(:set 
 - `template-items` of a hash table or `template-dict` yields a keyword key (not `:null`) as its downcased name, the string `template-get` finds it by: `{% for k in d %}{{ k == 'name' }}` is true for a key `:name` (#49). Callers that iterated keyword keys now get strings.
 - Limit `:total-value-size`: every `:value-size` count of one render (the core's and a front end's own `check-template-limit` calls) adds to it, so many values each under `:value-size` are bounded too. `:untrusted` default 64 million; CONTINUE lifts it as for the other limits (#51).
 
+**0.13.0**: operators dispatch on the syntax (#50). Breaking: every operator generic takes the syntax of the template being rendered first.
+- `template-add`, `template-concat`, `template-multiply`, `template-modulo`, `template-equal`, `template-compare`, `template-contains-p`: `(gf syntax a b)`. New: `template-subtract`, `template-divide`, `template-floor-divide`, `template-power` (`- / // **`), `template-negate` (unary `-`).
+- A front end owns its value rules on plain data with methods on its syntax class: `(defmethod template-add ((s my-syntax) a b) …)`. A backend value type leaves SYNTAX unspecialised: `(defmethod template-add (s (a my-value) b) …)`. Default methods keep the 0.12.0 rules for every syntax.
+- `(current-template-syntax)`: the syntax object of the template being rendered (NIL outside a render), for entries that apply an operator. `evaluate-expression` takes `:syntax` (object or keyword).
+- Rules: the "operators dispatch on the syntax" section of `src/expression.lisp`.
+
 Tests: `cl-repo test --system template-protocol` (or `./check-feature.sh`).
 
 MIT licence.

@@ -97,6 +97,15 @@
    #:+default-template-cache-size+
    #:environment-cache
    #:template-multiply
-   #:template-modulo))
+   #:template-modulo
+   ;; 0.13.0 (#50): every operator generic takes the syntax first
+   ;; (expression.lisp, "operators dispatch on the syntax"); the syntax
+   ;; of the template being rendered (data.lisp)
+   #:template-subtract
+   #:template-divide
+   #:template-floor-divide
+   #:template-power
+   #:template-negate
+   #:current-template-syntax))
 
 (in-package #:template-protocol)

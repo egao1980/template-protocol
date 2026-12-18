@@ -1063,9 +1063,9 @@ DEFAULT (generated code) runs only when NAME is unbound."
                     (%gen-var (first a) g)))
           (:get `(%get ,ctx ,(ge (first a)) ,(ge (second a))))
           (:slice `(%guarded-call #'%slice ,@(mapcar #'ge a)))
-          (:op `(%guarded-call #',(%operator-function (first a))
+          (:op `(%guarded-call #',(%operator-function (first a)) *template-value-syntax*
                                ,(ge (second a)) ,(ge (third a))))
-          (:neg `(%guarded-call #'%op-neg ,(ge (first a))))
+          (:neg `(%guarded-call #'template-negate *template-value-syntax* ,(ge (first a))))
           (:not `(not (template-truthy-p ,(ge (first a)))))
           (:and (if a (%gen-chain (mapcar #'ge a) nil) t))
           (:or (if a (%gen-chain (mapcar #'ge a) t) nil))

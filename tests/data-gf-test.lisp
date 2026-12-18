@@ -27,18 +27,19 @@
 
 (defmethod template-truthy-p ((object t-seq)) (plusp (length (t-seq-items object))))
 
-(defmethod template-contains-p ((container t-seq) item)
-  (and (find item (t-seq-items container) :test #'template-equal) t))
+(defmethod template-contains-p (syntax (container t-seq) item)
+  (and (find item (t-seq-items container) :test (lambda (x y) (template-equal syntax x y))) t))
 
-(defmethod template-equal ((a t-seq) (b t-seq))
+(defmethod template-equal (syntax (a t-seq) (b t-seq))
   (let ((x (t-seq-items a)) (y (t-seq-items b)))
-    (and (= (length x) (length y)) (every #'template-equal x y))))
+    (and (= (length x) (length y))
+         (every (lambda (p q) (template-equal syntax p q)) x y))))
 
-(defmethod template-compare ((a t-seq) (b t-seq))
+(defmethod template-compare (syntax (a t-seq) (b t-seq))
   ;; Lexicographic, as Python tuples.
   (let ((x (t-seq-items a)) (y (t-seq-items b)))
     (loop for i below (min (length x) (length y))
-          for order = (template-compare (svref x i) (svref y i))
+          for order = (template-compare syntax (svref x i) (svref y i))
           unless (eql order 0) do (return order)
           finally (return (- (length x) (length y))))))
 
@@ -135,16 +136,17 @@
   (ok (signals (template-length 5) 'template-render-error) "a number has no length")
   (ok (equal (mapcar #'template-truthy-p (list 0 1 "" "a" #() (vector 1) :null t))
              '(nil t nil t nil t nil t)))
-  (ok (template-equal 1 1.0))
-  (ok (not (template-equal 1 "1")))
-  (ok (equal (list (template-compare 1 2) (template-compare "b" "a") (template-compare 2 2))
+  (ok (template-equal nil 1 1.0))
+  (ok (not (template-equal nil 1 "1")))
+  (ok (equal (list (template-compare nil 1 2) (template-compare nil "b" "a")
+                   (template-compare nil 2 2))
              '(-1 1 0)))
-  (ok (signals (template-compare 1 "a") 'type-error))
-  (ok (template-contains-p "abc" "b"))
-  (ok (template-contains-p (vector 1 2) 2))
-  (ok (template-contains-p (ctx "a" 1) "a"))
-  (ok (not (template-contains-p nil 1)))
-  (ok (signals (template-contains-p 5 1) 'type-error)))
+  (ok (signals (template-compare nil 1 "a") 'type-error))
+  (ok (template-contains-p nil "abc" "b"))
+  (ok (template-contains-p nil (vector 1 2) 2))
+  (ok (template-contains-p nil (ctx "a" 1) "a"))
+  (ok (not (template-contains-p nil nil 1)))
+  (ok (signals (template-contains-p nil 5 1) 'type-error)))
 
 ;;; ---- #10: namespace attributes in insertion order ----
 
