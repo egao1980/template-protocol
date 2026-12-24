@@ -38,7 +38,8 @@
 (defsystem "template-protocol/tests"
   :description "Sealed T0 contract (IR validation, expressions, text emitter, code generator, deftemplate, cache, undefined modes, sandbox), the 0.2.0 IR contract, and 0.3.0 loaders, includes, blocks, :indent, :render-source"
   :depends-on ("template-protocol" "template-protocol/policy"
-               (:version "rove" "0.11.1")
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
